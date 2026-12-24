@@ -26,8 +26,11 @@ You can run one player, or several that know each other as neighbours.
 ## What you need
 
 - A Paper server, 1.21 or newer, where you can install a plugin and open one more port. Java 21.
-- **Offline mode** (`online-mode=false`): the players have no Microsoft account. Protect an offline server with a login plugin such as
-  AuthMe, and a whitelist. The players register and log in with a password of their own.
+- One of the two:
+  - `online-mode=true`: each AI player needs a Minecraft: Java Edition account of its own (not yours: one account cannot be in the game twice).
+    See [An account for the player](#an-account-for-the-player).
+  - `online-mode=false`: no account at all. Protect such a server with a login plugin such as AuthMe, and a whitelist. The players register
+    and log in with a password of their own.
 - For the connector: Node 22 or newer and Python 3.11 or newer.
 - ViaVersion helps when your server is newer than what mineflayer speaks.
 
@@ -54,6 +57,17 @@ In the game, say `robin, come here`.
 The door listens only on its own machine until you set `bind`. It speaks plain HTTP: over the internet, put it behind an SSH tunnel, a
 VPN, or a reverse proxy with HTTPS. The token can come from the environment variable `DOOR_TOKEN` instead of the file.
 
+### An account for the player
+
+For a server with `online-mode=true`. In `config.json`, `player` is the name the account has in the game, and beside it goes `"account": "microsoft"`. Then:
+
+```sh
+python3 ai_player.py robin --login-minecraft
+```
+
+It shows a link and a code. Open the link, type the code, and sign in as the player on Microsoft's own page. The password never passes through
+the connector; what stays is the sign-in, in `state/robin/minecraft`. Treat that folder like a password.
+
 ## Settings of the connector
 
 | key | what it is |
@@ -68,6 +82,7 @@ VPN, or a reverse proxy with HTTPS. The token can come from the environment vari
 | `players.<id>` | one entry, and one process, per player |
 | `player`, `name`, `names`, `color` | its Minecraft name, how it is called, other words that call it, its colour in the chat |
 | `engine`, `model`, `effort`, `cap` | the model and how much it may spend: [docs/CONNECTORS.md](docs/CONNECTORS.md) |
+| `account` | `offline` (default), or `microsoft` for a server with `online-mode=true` |
 | `about` | anything only this player should know: where it lives, who its neighbour is, its character |
 | `neighbor` | ground it must leave alone, as `x1,z1,x2,z2` boxes joined with `;` |
 
@@ -116,6 +131,7 @@ Paper + AIPlayers.jar  <── door: chat, speaking, commands ──>  connector
 
 - The prompts, tool descriptions and results are in Portuguese; the models follow them in any language, and `language` sets what they speak.
 - The body and the rules have lived for real on one server, with Claude Haiku and GPT Luna. This plugin and connector are new: expect rough edges.
-- Paper only. Joining is offline only: there is no Microsoft login.
+- Paper only.
+- Joining with a Microsoft account is new, and has not been tried on a real server yet.
 
 MIT license. Not affiliated with Mojang, Microsoft, Anthropic or OpenAI.

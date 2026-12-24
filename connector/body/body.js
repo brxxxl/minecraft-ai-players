@@ -124,9 +124,14 @@ function answerLogin(me) {
   me._client.writeRaw(Buffer.concat([varint(Number(id)), varint(LOGIN.length), Buffer.from(LOGIN), varint(data.length), data]));
 }
 
+// With an account of its own the player joins servers with online-mode=true. Its sign-in is made beforehand, by login.js.
+const ACCOUNT = process.env.MC_AUTH_DIR
+  ? { auth: 'microsoft', profilesFolder: process.env.MC_AUTH_DIR, onMsaCode: () => { send({ event: 'error', reason: 'the Minecraft account is not signed in: run ai_player.py with --login-minecraft' }); process.exit(1); } }
+  : { auth: 'offline' };
+
 function connect() {
   if (bot || !wanted) return;
-  const me = bot = mineflayer.createBot({ host: process.env.MC_HOST || '127.0.0.1', port: Number(process.env.MC_PORT || 25565), username: NAME, version: VERSION, auth: 'offline', checkTimeoutInterval: 60000, viewDistance: 6 });
+  const me = bot = mineflayer.createBot({ host: process.env.MC_HOST || '127.0.0.1', port: Number(process.env.MC_PORT || 25565), username: NAME, version: VERSION, ...ACCOUNT, checkTimeoutInterval: 60000, viewDistance: 6 });
   me.loadPlugin(pathfinder);
   defend(me);
   me._client.on('show_dialog', (d) => { if (JSON.stringify(d).includes(LOGIN)) answerLogin(me); });
@@ -134,14 +139,15 @@ function connect() {
   me.once('spawn', async () => {
     await sleep(1500);
     if (bot !== me) return;
+    if (me.username.toLowerCase() !== NAME.toLowerCase()) { send({ event: 'error', reason: `the account plays as ${me.username}, not ${NAME}: fix "player" in config.json` }); wanted = false; me.quit(); return; }
     // The first time ever it registers instead: AuthMe asks for it in the chat, and keeps both commands out of the log.
     me.on('messagestr', (text) => { if (/\/register/i.test(text) && !me.registered) { me.registered = true; me.chat(`/register ${password} ${password}`); } });
-    me.chat(`/login ${password}`);
+    if (ACCOUNT.auth === 'offline') me.chat(`/login ${password}`);
     const moves = new Movements(me);
     // On the way she may dig natural ground and bridge with dirt or cobblestone, never through what somebody built, her
     // own walls included: of hers, only the dirt steps.
     const breakable = moves.safeToBreak.bind(moves);
-    moves.safeToBreak = (b) => !!b && !!b.position && (owns(b) ? mine.scaffold.includes(spot(b.position)) : NATURAL.has(b.name) || b.name.endsWith('_leaves')) && breakable(b);
+    moves.safeToBreak = (b) => !!b && !!b.position && (owns(b) ? mine.scaffold.includes(spot(b.position)) : NATURAL.has(b.name) || b.name.endsWith('_leaves')) && (diggingOut || !(crust(b.position) || underHome(b.position)) || mine.scaffold.includes(spot(b.position))) && breakable(b);
     // Never straight down, but for taking back the dirt step she stands on.
     const down = moves.getMoveDown.bind(moves);
     moves.getMoveDown = (node, next) => {
@@ -460,13 +466,15 @@ function inHole() {
 async function climbOut(me) {
   let steps = 0;
   let way = null;
+  await fillUp(me);  // a hole in the open is filled, not widened
+  const under = buried() && !!mine.homes.casa;  // from below she never comes out through the ground: there is /home
   while (inHole() && steps < 40) {
     check(me);
     await center();
     const at = bot.entity.position.floored();
     const cut = (d) => [at.offset(0, 2, 0), at.plus(d).offset(0, 1, 0), at.plus(d).offset(0, 2, 0)];
     const bad = (p) => FACES.some((f) => /^(lava|water)$/.test(bot.blockAt(p.plus(f))?.name || ''));
-    const ok = (d) => bot.blockAt(at.plus(d))?.boundingBox === 'block' && cut(d).every((p) => { const b = bot.blockAt(p); return b && !bad(p) && (b.boundingBox === 'empty' || NATURAL.has(b.name) || b.name.endsWith('_ore')); });
+    const ok = (d) => bot.blockAt(at.plus(d))?.boundingBox === 'block' && cut(d).every((p) => { const b = bot.blockAt(p); return b && !bad(p) && !(under && crust(p)) && (b.boundingBox === 'empty' || NATURAL.has(b.name) || b.name.endsWith('_ore')); });
     way = [way, ...SIDEWAYS].find((d) => d && ok(d));
     if (!way) break;
     for (const p of cut(way)) { const b = bot.blockAt(p); if (b.boundingBox !== 'empty') { const t = bot.pathfinder.bestHarvestTool(b); if (t) await bot.equip(t, 'hand'); await bot.dig(b, true); disown(p); } }
@@ -481,9 +489,107 @@ async function climbOut(me) {
   return !inHole();
 }
 
+// ---- the ground people walk on is not dug, and the mine has one way in and out ----
+const TREE = /_leaves$|_log$|_stem$|_wood$/;
+let diggingOut = false;  // the last resort of somebody shut in below, with no way to the entrance and no home
+// The few blocks of ground under the open sky: what a hole in the street is made in.
+function crust(p, deep = 4) {
+  if (plain(bot.game.dimension) !== 'overworld') return false;
+  const b = bot.blockAt(p);
+  if (!solid(b) || TREE.test(b.name)) return false;
+  for (let y = deep + 1; y <= 40; y++) { const o = bot.blockAt(p.offset(0, y, 0)); if (solid(o) && !TREE.test(o.name)) return false; }
+  return true;
+}
+// The ground right under her own houses and farms.
+function underHome(p) {
+  if (plain(bot.game.dimension) !== 'overworld') return false;
+  return mine.houses.some((k) => k.size && p.x >= k.x - 2 && p.x <= k.x + k.size + 1 && p.z >= k.z - 2 && p.z <= k.z + k.size + 1 && p.y > k.y - 6 && p.y < k.y + 1)
+    || mine.farms.some((f) => f.dimension === 'overworld' && Math.abs(p.x - f.x) <= f.r + 2 && Math.abs(p.z - f.z) <= f.r + 2 && p.y > f.y - 5 && p.y <= f.y);
+}
+// Within m blocks of where the two of them live and walk: houses, farms, paths, rails.
+function inVillage(p, m = 12) {
+  if (plain(bot.game.dimension) !== 'overworld') return false;
+  if (nextDoor(p, m) || footprint(p, m)) return true;
+  return [mine.path?.tiles || [], ...allTracks().map((t) => t.cells || [])].some((l) => l.some((c) => { const [x, z] = Array.isArray(c) ? [c[0], c[2]] : [c.x, c.z]; return Math.abs(x - p.x) <= m && Math.abs(z - p.z) <= m; }));
+}
+// How much of the ring around a box of ground stays standing at its height: near 1, digging it leaves a hole.
+function ringed(list) {
+  const mine_ = new Set(list.map(key));
+  let walls = 0;
+  let all = 0;
+  for (const p of list) for (const d of SIDEWAYS) { const q = p.plus(d); if (mine_.has(key(q))) continue; all++; if (solid(bot.blockAt(q))) walls++; }
+  return all ? walls / all : 0;
+}
+// Rock overhead, not a roof.
+function buried(p = bot.entity.position.floored()) {
+  for (let y = 2; y <= 40; y++) { const b = bot.blockAt(p.offset(0, y, 0)); if (solid(b) && !TREE.test(b.name)) return !owns(b) && (NATURAL.has(b.name) || b.name.endsWith('_ore')); }
+  return false;
+}
+// Down in the mine, or in a cave by it.
+function below(p = bot.entity.position.floored()) {
+  const m = mine.pit;
+  if (!m || m.dimension !== plain(bot.game.dimension) || p.y > m.y - 4 || Math.hypot(m.x - p.x, m.z - p.z) > 160) return false;
+  const dug = [`${m.x},${m.y},${m.z}`, ...(m.bottom ? [key(m.bottom)] : []), ...(m.path || []).flatMap((s) => [s.from, s.to])].map((s) => s.split(',').map(Number));
+  if (!dug.some(([x, , z]) => Math.hypot(x - p.x, z - p.z) < 32)) return false;
+  return buried(p);
+}
+// Up the same stairs she came down by. First on foot alone, then digging through what fell in on the way, and by /home when there is no way.
+async function outOfMine(me) {
+  if (!below()) return true;
+  const m = mine.pit;
+  const s = steps_;
+  me.progress = 'saindo pela entrada da mina';
+  const think = bot.pathfinder.thinkTimeout;
+  const go = (p, r, ms) => walk(new goals.GoalNear(p.x, p.y, p.z, r), ms).catch(() => check(me));
+  const dig_ = s.canDig;
+  try {
+    bot.pathfinder.thinkTimeout = 12000;
+    s.canDig = false;
+    await go(m, 1, 90000);
+    if (below()) {
+      s.canDig = dig_;
+      if (m.bottom && bot.entity.position.distanceTo(new Vec3(m.bottom.x, m.bottom.y, m.bottom.z)) > 6) await go(m.bottom, 2, 60000);
+      await go(m, 1, 90000);
+    }
+  } finally { s.canDig = dig_; if (bot) bot.pathfinder.thinkTimeout = think; }
+  if (below() && mine.homes.casa) await ops.home({ action: 'go', name: 'casa' }, me, true).catch(() => check(me));
+  if (!below()) return true;
+  if (mine.homes.casa) return false;
+  diggingOut = true;
+  try { await go(m, 2, 120000); } finally { diggingOut = false; }
+  return !below();
+}
+// Out of a hole under the open sky by filling it: jumps and puts earth under her own feet. It stays, as ground.
+async function fillUp(me) {
+  let n = 0;
+  while (n < 8 && (inHole() || (n && ringed([bot.entity.position.floored()]) > 0.7))) {  // up to level with the ground around
+    check(me);
+    const at = bot.entity.position.floored();
+    for (let y = 2; y <= 24; y++) { const b = bot.blockAt(at.offset(0, y, 0)); if (solid(b)) return n; }
+    const what = ['dirt', 'coarse_dirt', 'gravel', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite'].find((k) => count(k));
+    const floor = bot.blockAt(at.offset(0, -1, 0));
+    if (!what || !solid(floor)) return n;
+    await center();
+    await bot.equip(itemNamed(what), 'hand');
+    await bot.look(bot.entity.yaw, -Math.PI / 2, true);
+    placing = true;
+    try {
+      bot.setControlState('jump', true);
+      for (let i = 0; i < 20 && bot.entity.position.y < at.y + 1.05; i++) await sleep(25);
+      await bot.placeBlock(floor, new Vec3(0, 1, 0)).catch(() => {});
+    } finally { placing = false; if (bot) bot.setControlState('jump', false); }
+    await sleep(350);
+    if (!solid(bot.blockAt(at))) return n;
+    disown(at);
+    n++;
+  }
+  return n;
+}
+
 // A long way goes in legs, since only the chunks around her are loaded; water on the way is crossed straight.
 async function travel(x, y, z, me) {
   let fails = 0;
+  if (below() && (y === undefined || y === null || y > mine.pit.y - 4) && !(await outOfMine(me))) throw new Error('não achei o caminho até a entrada da mina: home go tira você daqui');
   if (inHole() && !(Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z) < 3 && y <= bot.entity.position.y)) await climbOut(me);
   for (;;) {
     check(me);
@@ -511,7 +617,7 @@ async function travel(x, y, z, me) {
         fails = 0;
       }
     } catch (e) { check(me); fails++; if (process.env.DEBUG) send({ event: 'leg', error: e.message }); }
-    if (fails > 5) throw new Error(`travei em ${key(short(bot.entity.position))}`);
+    if (fails > 5) throw new Error(`travei em ${key(short(bot.entity.position))}${buried() && mine.homes.casa ? ', debaixo da terra: use home go, não cave até a rua' : ''}`);
   }
   if (y !== null && Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z) < 1.5 && Math.abs(y - bot.entity.position.y) < 1.5) return;
   await walk(y === undefined || y === null ? new goals.GoalNearXZ(x, z, 2) : new goals.GoalNear(x, y, z, 1));
@@ -3967,9 +4073,10 @@ async function mineTrip(args, me) {
   const spent = bot.time.day - m.since;
   m.since = null;
   save();
+  if (bot.health > 8) await outOfMine(me);
   me.progress = 'voltando para casa';
-  if (mine.homes.casa) await ops.home({ action: 'go', name: 'casa' }, me).catch(() => check(me));
-  const h = readHouse();
+  let h = below() ? null : readHouse();
+  if (!h && mine.homes.casa) { await ops.home({ action: 'go', name: 'casa' }, me).catch(() => check(me)); h = readHouse(); }
   if (h && h.door.distanceTo(bot.entity.position) > 8) await travel(h.door.x, h.door.y, h.door.z, me).catch(() => check(me));
   const put = await ops.store({}, me).catch((e) => { check(me); return { error: e.message }; });
   return { ores, galleries: m.n, bottom: m.bottom, days: spent, ...(stops.length ? { stopped: [...new Set(stops)].slice(-4) } : {}), stored: put.stored || put.error || put.note, gear: gearNow() };
@@ -5213,7 +5320,7 @@ const ops = {
       standing_on: under && under.name, holding: bot.heldItem ? bot.heldItem.name : null,
       doing: job && !job.done ? `${job.name} ${job.progress}`.trim() : (bot.pathfinder.goal ? 'seguindo/andando' : 'nada'),
       free_slots: bot.inventory.emptySlotCount(), ...(bot.inventory.emptySlotCount() < 4 ? { inventory_almost_full: 'guarde as sobras com store, em casa' } : {}),
-      gear: gearNow(), ...(inHole() ? { in_a_hole: 'use climb_out' } : {}), ...(mine.places.length ? { my_places: mine.places.map((m) => ({ ...m, away: `${Math.round(Math.hypot(m.x - p.x, m.z - p.z))} blocos a ${direction(p, m)}` })) } : {}),
+      gear: gearNow(), ...(below() ? { in_the_mine: 'para sair, climb_out: leva pela entrada, nunca cave para cima' } : inHole() ? { in_a_hole: 'use climb_out' } : {}), ...(mine.places.length ? { my_places: mine.places.map((m) => ({ ...m, away: `${Math.round(Math.hypot(m.x - p.x, m.z - p.z))} blocos a ${direction(p, m)}` })) } : {}),
       homes: mine.homes, home_bed: mine.bed, my_stations: Object.entries(mine.placed).filter(([, n]) => /furnace|smoker|crafting_table/.test(n)).slice(-15).map(([k, n]) => `${n} ${k}`),
       ...myAreas(), dirt_steps_left: mine.scaffold.slice(-20),
       my_machines: Object.entries(mine.machines).slice(-25).map(([k, n]) => `${n} ${k}`),
@@ -5312,6 +5419,7 @@ const ops = {
   },
   async climb_out(_, script) {
     return run('sair do buraco', async (me) => {
+      if (below()) { if (!(await outOfMine(me))) throw new Error('não achei o caminho até a entrada da mina: use home go'); return { out: true, by: 'a entrada da mina', at: short(bot.entity.position) }; }
       const out = await climbOut(me);
       if (!out) throw new Error('não consegui abrir degraus: tem parede que não é minha, água ou lava encostada');
       return { out: true, at: short(bot.entity.position) };
@@ -5431,7 +5539,7 @@ const ops = {
     for (const [k, n] of Object.entries(ops.inventory().items)) if (n > (had[k] || 0)) got[k] = n - (had[k] || 0);
     return { got, server_said: said.slice(0, 3) };
   },
-  async home({ action, name }, script) {
+  async home({ action, name }, script, direct = false) {
     if (!HAS('essentials')) throw new Error('este servidor não tem /home');
     const what = String(name || 'casa').toLowerCase();
     if (!/^[a-z0-9_]{1,16}$/.test(what)) throw new Error('nome da home: só letras sem acento, números e _');
@@ -5440,6 +5548,7 @@ const ops = {
     if (action !== 'set' && !mine.homes[what]) throw new Error(have.length ? `você tem: ${have.join(', ')}` : 'você ainda não marcou nenhuma home (action set)');
     if (action === 'set' && !mine.homes[what] && have.length >= HOMES) throw new Error(`no máximo ${HOMES} homes, como todo jogador: ${have.join(', ')}. Apague uma com delete`);
     return run('home', async (me) => {
+      if (action === 'go' && !direct && bot.health > 8) await outOfMine(me);  // out by the entrance, and home from there
       const said = [];
       const hear = (text, position) => { if (position !== 'chat') said.push(String(text).slice(0, 150)); };
       const from = bot.entity.position.clone();
@@ -5560,6 +5669,7 @@ const ops = {
         if (stop) break;
         const to = bot.entity.position.floored().plus(way);
         const cut = [to.offset(0, 2, 0), to.offset(0, 1, 0), to];
+        if (mine.pit && to.y < mine.pit.y - 5 && cut.some((p) => crust(p, 3))) { stop = 'a superfície está logo ali: a mina só tem uma saída'; break; }
         if (cut.some(risky) || /^(lava|water)$/.test(bot.blockAt(to.offset(0, -1, 0))?.name || '')) { stop = 'água ou lava logo à frente'; break; }
         if (bot.blockAt(to.offset(0, -1, 0))?.boundingBox !== 'block') { stop = 'o chão acaba à frente (caverna)'; break; }
         const wall = cut.map((p) => bot.blockAt(p)).find((b) => b.boundingBox !== 'empty' && !mayDig(b));
@@ -5691,7 +5801,7 @@ const ops = {
     if (!mine.design) throw new Error('mande a planta: x, y, z, layers e legend');
     return run('construir a planta', (me) => buildDesign(mine.design, me), script, 15 * 60 * 1000);
   },
-  async dig({ boxes, own_place }, script) {
+  async dig({ boxes, own_place, fill }, script) {
     let left = cells(boxes, 512);
     const home_ = readHouse();
     const hers = own_place === true ? [] : left.map((p) => zoneOf(p, home_)).filter(Boolean);
@@ -5702,7 +5812,17 @@ const ops = {
       const p = new Vec3(Math.floor(b.x1), Math.min(b.y1, b.y2 ?? b.y1), Math.floor(b.z1));
       if (h > 2 && Math.min(w, d) === 1 && Math.max(w, d) < h && p.y < feet - 2 && NATURAL.has(bot.blockAt(p)?.name)) throw new Error('isso é um poço reto para baixo: nunca. Para descer use stairs_down');
     }
+    const into = fill ? plain(fill) : '';
+    if (into && !bot.registry.blocksByName[into]) throw new Error(`fill: ${into} não é um bloco`);
+    if (!into && (!script || script.name === 'script')) {  // her own idea, not a step of something else
+      const ground = left.filter((p) => crust(p) && !owns(bot.blockAt(p)));
+      if (ground.length && below()) throw new Error('isso abre a mina para a rua: ela tem uma saída só. climb_out leva você até a entrada');
+      if (ground.length && ringed(ground) > 0.6) throw new Error('isso deixa um buraco no chão, e chão não se cava: pedra e minério são com mine_trip, terra é com collect, caminho com build_path, trilho com rail. Para trocar o bloco do chão por outro, mande fill com o bloco novo');
+    }
     return run('quebrar', async (me) => {
+      const stays = async (p) => { await sleep(200); return !empty(bot.blockAt(p)); };  // the server took it
+      if (into && count(into) < left.length) await bring({ [into]: left.length - count(into) }, me).catch(() => check(me));
+      if (into && !count(into) && bot.game.gameMode === 'survival') throw new Error(`falta ${into} para pôr no lugar`);
       let dug = 0;
       let refused = 0;
       let why = '';
@@ -5714,9 +5834,11 @@ const ops = {
         for (const p of left.sort((a, c) => a.distanceTo(at) - c.distanceTo(at))) {
           check(me);
           const b = bot.blockAt(p);
+          if (into && empty(b) && count(into)) { try { if (await place(into, p) && await stays(p)) { dug++; progress = true; } else later.push(p); } catch (e) { check(me); why = e.message; later.push(p); } continue; }
           if (!b || b.name.endsWith('air') || b.name === 'water' || b.name === 'lava') continue;
           if (!b.diggable) { refused++; continue; }
-          try { await dig(b); dug++; progress = true; me.progress = `${dug}`; } catch (e) { check(me); why = e.message; later.push(p); }
+          if (into && (b.name === into || !count(into))) continue;
+          try { await dig(b); progress = true; if (into && !(await place(into, p) && await stays(p))) { later.push(p); continue; } dug++; me.progress = `${dug}`; } catch (e) { check(me); why = e.message; later.push(p); }
         }
         left = later;
       }
@@ -5744,6 +5866,9 @@ const ops = {
       const home_ = readHouse();
       const rock = /^(stone|cobblestone|deepslate|cobbled_deepslate|granite|diorite|andesite|tuff)$|_ore$/.test(name) && !inNether();
       const up = bot.entity.position.y;
+      const ground = NATURAL.has(name) && first.boundingBox === 'block' && !/^(cactus|bamboo|melon|pumpkin|ancient_debris)$/.test(name);
+      // Of the ground, only bumps and slopes, and away from where the two of them live: never a hole.
+      const leavesHole = (p) => ground && crust(p) && (ringed([p]) > 0.5 || inVillage(p));
       const down = rock && goal >= 4 && (!mine.pit || up > mine.pit.y - 5) && await intoMine(me).catch(() => { check(me); return false; });
       const low = down ? Math.floor(bot.entity.position.y) : -Infinity;  // the walls, never the floor of her own way
       let got = 0;
@@ -5752,8 +5877,8 @@ const ops = {
       while (got < goal) {
         check(me);
         await tooled();
-        const spot = bot.findBlocks({ matching: types, maxDistance: RANGE, count: 512 }).find((p) => !bad.has(key(p)) && p.y >= low && exposed(p) && !/_log$/.test(bot.blockAt(p.offset(0, -1, 0))?.name || '') && mayDig(bot.blockAt(p)) && !zoneOf(p, home_) && !(/_log$/.test(name) && (owns(bot.blockAt(p)) || nextDoor(p, 1))));
-        if (!spot || bad.size > 12) return { got, dug, of: goal, problem: `não acho mais ${name} exposto que dê para alcançar`, ...(/stone|deepslate|_ore$/.test(name) ? { hint: 'está enterrado: desça com stairs_down e colete lá embaixo' } : {}) };
+        const spot = bot.findBlocks({ matching: types, maxDistance: RANGE, count: ground ? 8192 : 512 }).find((p) => !bad.has(key(p)) && p.y >= low && exposed(p) && !/_log$/.test(bot.blockAt(p.offset(0, -1, 0))?.name || '') && mayDig(bot.blockAt(p)) && !zoneOf(p, home_) && !leavesHole(p) && !(/_log$/.test(name) && (owns(bot.blockAt(p)) || nextDoor(p, 1))));
+        if (!spot || bad.size > 12) return { got, dug, of: goal, problem: `não acho mais ${name} exposto que dê para alcançar`, hint: rock ? 'está enterrado: use mine_trip' : ground ? 'perto das casas não se tira chão: ande uns 60 blocos para fora e colete lá, em barranco ou praia' : 'ande para outro lado e tente de novo' };
         try { await dig(bot.blockAt(spot)); dug++; } catch (e) { check(me); bad.add(key(spot)); continue; }
         await pickUp(6, me);
         if (/_(log|stem)$/.test(name)) await sweep(me);  // no dirt left behind at every tree
@@ -5762,7 +5887,7 @@ const ops = {
         me.progress = `${got || dug}/${goal}`;
       }
       await pickUp(12, me);
-      if (down && mine.homes.casa) await ops.home({ action: 'go', name: 'casa' }, me).catch(() => check(me));
+      if (down) await outOfMine(me);
       return { got: Math.max(0, count(name) - had), dug, of: goal, left_on_ground: left(12), inventory: ops.inventory().items };
     }, script);
   },

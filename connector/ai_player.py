@@ -3,6 +3,7 @@
 
     python3 ai_player.py robin             plays, until Ctrl+C
     python3 ai_player.py robin --login     signs the model's command line in (claude and codex), into a folder of its own
+    python3 ai_player.py robin --login-minecraft     signs the player's Microsoft account in, for a server with online-mode=true
 
 It runs anywhere that reaches the server. The chat, the speaking and the server commands go through the door; the player
 itself is a mineflayer client (body/body.js). The model is one of ENGINES: Claude Code or Codex with somebody's own plan,
@@ -45,7 +46,7 @@ SAYINGS = {**({"capped": "Bati meu limite de uso por agora, vou deslogar. Volto 
               if LANGUAGE.lower().startswith("port") else
               {"capped": "I hit my usage limit for now, logging off. Back {when}.", "away": "I hit my usage limit, back {when}.", "failed": "I glitched, try again in a bit.", "when": "%b %d at %H:%M"}), **CONFIG.get("sayings", {})}
 # Each player is its own process and state. The names are what people call it in the chat.
-PLAYERS = {k: {"names": [k], "color": "#B266FF", "engine": "claude", "name": k.capitalize(), "about": "", "neighbor": "", **p}
+PLAYERS = {k: {"names": [k], "color": "#B266FF", "engine": "claude", "name": k.capitalize(), "about": "", "neighbor": "", "account": "offline", **p}
            for k, p in CONFIG["players"].items()}
 for p_ in PLAYERS.values():
     p_["names"] = "|".join(re.escape(n) for n in sorted({p_["player"], *p_["names"]}, key=len, reverse=True))
@@ -53,6 +54,8 @@ WHO = next((a for a in sys.argv[1:] if not a.startswith("-")), None) or next(ite
 if WHO not in PLAYERS:
     sys.exit(f"no player '{WHO}' in config.json: {', '.join(PLAYERS)}")
 ME = PLAYERS[WHO]
+if ME["account"] not in ("offline", "microsoft"):
+    sys.exit(f"players.{WHO}.account: offline or microsoft")
 PLAYER, NAMES, NAME = ME["player"], ME["names"], ME["name"]
 PEERS = {p["player"]: p for p in PLAYERS.values() if p is not ME}  # the door tells what they say too
 MENTION = re.compile(rf"\b({NAMES})\b", re.I)
@@ -60,6 +63,7 @@ TO_PEER = re.compile(rf"\b({'|'.join(p['names'] for p in PEERS.values()) or '(?!
 HALT = re.compile(r"\W*(?:(?:NAMES)\W+(?:para|pare|parar|stop)|(?:para|pare|parar|stop)\W+(?:NAMES))\W*".replace("NAMES", NAMES), re.I)
 CREATIVE = re.compile(r"criativo|creative|\bgmc\b|gamemode|\bgm\b", re.I)
 STATE_DIR = os.path.join(os.environ.get("STATE", os.path.join(HERE, "state")), WHO)  # memory, sessions, sign-ins: private
+ACCOUNT_DIR = os.path.join(STATE_DIR, "minecraft")  # the sign-in of the player's Microsoft account, when it has one
 WORK = os.path.join(STATE_DIR, "work")  # an empty folder for the model's command line
 for d_ in (STATE_DIR, WORK, os.path.join(STATE_DIR, "body")):
     os.makedirs(d_, mode=0o700, exist_ok=True)
@@ -154,12 +158,14 @@ def knock():
 
 
 DOOR = Door()
-LOGIN = "--login" in sys.argv
+LOGIN = "--login" in sys.argv or "--login-minecraft" in sys.argv
 INFO = {"operators": [], "plugins": [], "port": 25565, "online_mode": False, "ai_players": [PLAYER]} if LOGIN else knock()
 if PLAYER.lower() not in [n.lower() for n in INFO["ai_players"]]:
     sys.exit(f"{PLAYER} is not in ai-players of plugins/AIPlayers/config.yml: add it there, then /aiplayers reload")
-if INFO["online_mode"]:
-    sys.exit("the server has online-mode=true: only accounts bought from Microsoft can join it, and this player has none (README, What you need)")
+if INFO["online_mode"] and ME["account"] != "microsoft":
+    sys.exit(f'the server has online-mode=true, so {PLAYER} needs a Minecraft account of its own: put "account": "microsoft" in players.{WHO} of config.json, then run --login-minecraft')
+if ME["account"] == "microsoft" and not LOGIN and not os.path.isdir(ACCOUNT_DIR):
+    sys.exit(f"{PLAYER}'s Minecraft account is not signed in: python3 ai_player.py {WHO} --login-minecraft")
 OPERATORS = INFO["operators"]
 OPERATOR = OPERATORS[0] if OPERATORS else "quem cuida do servidor"
 SERVER.setdefault("port", INFO["port"])
@@ -196,7 +202,7 @@ ACT_TOOLS = [
     ("wait", "Espera a ação em andamento acabar (até 80 s) e devolve o resultado, sem interromper.", {}, []),
     ("stop", "Para tudo o que você está fazendo.", {}, []),
     ("say", "Fala uma frase no chat na hora, sem esperar o fim da resposta. Use logo que pedirem algo demorado, antes de começar. Uma vez por pedido; não repita em messages o que já disse aqui.", {"text": STR}, ["text"]),
-    ("climb_out", "Sai de um buraco cavando degraus na parede.", {}, []),
+    ("climb_out", "Sai de um buraco (tapando-o) ou, dentro da mina, volta pela escada até a entrada.", {}, []),
     ("stairs_down", "Cava uma escada para baixo até a altura to_y, para chegar em pedra e minério e poder voltar andando. Para sozinha antes de água, "
      "lava ou caverna, e tira os minérios das paredes.", {"to_y": {"type": "integer"}}, ["to_y"]),
     ("home", "O /home do servidor: set marca uma home onde você está, go teleporta para ela, delete apaga. Até 3; sem nome é a 'casa'.",
@@ -259,8 +265,9 @@ ACT_TOOLS = [
      "volta para casa e guarda tudo no baú. A entrada é sempre a mesma; se algo trava lá embaixo ela desvia por dentro. y é a altura do fundo (padrão: ferro em 16; com picareta de ferro, diamante em -54).",
      {"y": {"type": "integer"}, "days": {"type": "integer", "description": "0 = uma galeria (padrão); até 3 dias do jogo seguidos lá embaixo"}}, []),
     ("dig", "Quebra os blocos das caixas dadas (até 512 posições) e pega o que cair. Precisa enxergar o bloco: até 4,5 blocos, sem nada sólido no meio (você anda até onde dá). "
-     "Quebra qualquer bloco, de quem for: confira as coordenadas. A sua casa e a sua horta só com own_place.",
-     {"boxes": BOXES, "own_place": {"type": "boolean", "description": "true só para desmontar de propósito a sua casa ou horta"}}, ["boxes"]),
+     "Quebra qualquer bloco, de quem for: confira as coordenadas. A sua casa e a sua horta só com own_place. "
+     "Chão não se cava: o que deixaria buraco é recusado, a não ser com fill, que põe outro bloco no lugar.",
+     {"boxes": BOXES, "own_place": {"type": "boolean", "description": "true só para desmontar de propósito a sua casa ou horta"}, "fill": {"type": "string", "description": "bloco que entra no lugar de cada um, para consertar ou trocar o chão (dirt, cobblestone...)"}}, ["boxes"]),
     ("collect", "Procura, quebra e pega blocos naturais de um tipo por perto (árvore, pedra, minério exposto).",
      {"block": STR, "count": {"type": "integer", "description": "1 a 64"}}, ["block", "count"]),
     ("pick_up", "Pega os itens caídos por perto.", {"radius": {"type": "integer"}}, []),
@@ -479,7 +486,7 @@ class Body:
         while True:
             self.proc = subprocess.Popen(
                 [program("node"), "--max-old-space-size=768", f"{HERE}/body/body.js"], cwd=f"{HERE}/body",
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=1, encoding="utf-8", env={**env_for("body"), "HOME": os.path.join(STATE_DIR, "body"), "MC_NAME": PLAYER, "NEIGHBOR": ME.get("neighbor", ""), "PEER": next(iter(PEERS), ""), "MC_HOST": SERVER["host"], "MC_PORT": str(SERVER["port"]), "PLUGINS": ",".join(SERVER["plugins"]), **({"MC_VERSION": SERVER["client_version"]} if SERVER["client_version"] else {})})
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=1, encoding="utf-8", env={**env_for("body"), "HOME": os.path.join(STATE_DIR, "body"), "MC_NAME": PLAYER, "NEIGHBOR": ME.get("neighbor", ""), "PEER": next(iter(PEERS), ""), "MC_HOST": SERVER["host"], "MC_PORT": str(SERVER["port"]), "PLUGINS": ",".join(SERVER["plugins"]), **({"MC_AUTH_DIR": ACCOUNT_DIR} if ME["account"] == "microsoft" else {}), **({"MC_VERSION": SERVER["client_version"]} if SERVER["client_version"] else {})})
             self._write({"password": self.password})
             if self.inside:
                 self._write({"op": "join"})
@@ -1237,7 +1244,19 @@ class Command(Engine):
 ENGINES = {"claude": Claude, "codex": Codex, "openai": OpenAI, "command": Command}
 
 
+def login_minecraft():
+    if ME["account"] != "microsoft":
+        sys.exit(f'{PLAYER} plays without an account: for one, put "account": "microsoft" in players.{WHO} of config.json')
+    os.makedirs(ACCOUNT_DIR, mode=0o700, exist_ok=True)
+    code = subprocess.run([program("node"), "login.js"], cwd=f"{HERE}/body", env={**env_for("body"), "MC_NAME": PLAYER, "MC_AUTH_DIR": ACCOUNT_DIR}, check=False).returncode
+    if code:
+        shutil.rmtree(ACCOUNT_DIR, ignore_errors=True)  # half a sign-in, or somebody else's
+    return code
+
+
 def login():
+    if "--login-minecraft" in sys.argv:
+        return login_minecraft()
     engine = ENGINES[ME["engine"]](None)
     if not hasattr(engine, "login"):
         sys.exit(f"{ME['engine']} has no sign-in: its key comes from an environment variable")

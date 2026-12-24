@@ -533,6 +533,18 @@ function below(p = bot.entity.position.floored()) {
   if (!dug.some(([x, , z]) => Math.hypot(x - p.x, z - p.z) < 32)) return false;
   return buried(p);
 }
+// Along what is already dug, on foot: with digging left out the way is found at once, however long. True when she got there.
+async function onFoot(p, r, ms, me) {
+  const s = steps_;
+  const think = bot.pathfinder.thinkTimeout;
+  const dig_ = s.canDig;
+  try {
+    s.canDig = false;
+    bot.pathfinder.thinkTimeout = 12000;
+    await walk(new goals.GoalNear(p.x, p.y, p.z, r), ms);
+  } catch (e) { check(me); } finally { s.canDig = dig_; if (bot) bot.pathfinder.thinkTimeout = think; }
+  return bot.entity.position.floored().distanceTo(new Vec3(p.x, p.y, p.z)) < r + 1.6;
+}
 // Up the same stairs she came down by. First on foot alone, then digging through what fell in on the way, and by /home when there is no way.
 async function outOfMine(me) {
   if (!below()) return true;
@@ -2198,7 +2210,7 @@ async function layTrack(t, me) {
   const left_ = cells.filter((p) => bot.blockAt(p) && !isRailBlock(bot.blockAt(p))).length;
   t.done = !left_;
   save();
-  return { finished: !left_, ...(t.to ? { to: t.to } : {}), ...(atEnds && Object.keys(atEnds).length ? { stations: atEnds } : {}), length: cells.length, laid, powered_rails: cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail').length, ...(cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail').length < boost.length ? { for_more_speed: `${boost.length} powered_rail: 6 gold_ingot, 1 redstone e 1 stick fazem 6; e um redstone_torch para cada` } : {}), ...(left_ ? { missing_rails: left_, note: 'trilho: 6 copper_ingot e 1 stick fazem 16. Junte mais cobre e chame de novo' } : { note: 'para andar nele: rail andar, com um minecart (5 iron_ingot)' }), ...(problems.length ? { problems } : {}) };
+  return { finished: !left_, ...(t.to ? { to: t.to } : {}), ...(atEnds && Object.keys(atEnds).length ? { stations: atEnds } : {}), length: cells.length, laid, powered_rails: cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail' && !endRail(t, p)).length, ...(cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail' && !endRail(t, p)).length < boost.length ? { for_more_speed: `${boost.length} powered_rail: 6 gold_ingot, 1 redstone e 1 stick fazem 6; e um redstone_torch para cada` } : {}), ...(left_ ? { missing_rails: left_, note: 'trilho: 6 copper_ingot e 1 stick fazem 16. Junte mais cobre e chame de novo' } : { note: 'para andar nele: rail andar, com um minecart (5 iron_ingot)' }), ...(problems.length ? { problems } : {}) };
 }
 
 // ---- a tunnel three wide and three high with a line down the middle: from inside her mine, or through a hill she stands in front of ----
@@ -2390,7 +2402,8 @@ async function rideCart(me) {
   } finally { await getOff(); }
   const c2 = cart();
   if (c2) { await walk(new goals.GoalNear(c2.position.x, c2.position.y, c2.position.z, 2), 8000).catch(() => check(me)); for (let i = 0; i < 12 && c2.isValid; i++) { await bot.lookAt(c2.position.offset(0, 0.3, 0), true); bot.attack(c2); await sleep(250); } await sleep(500); await pickUp(5, me); }
-  return { rode: Math.round(started.distanceTo(last)), at: short(bot.entity.position), minecart_back: !!count('minecart') };
+  const short_ = last.distanceTo(cells[cells.length - 1]) > 4;
+  return { rode: Math.round(started.distanceTo(last)), at: short(bot.entity.position), minecart_back: !!count('minecart'), ...(short_ ? { stopped_halfway: 'o carrinho perdeu força: faltam powered_rail no meio da linha (6 gold_ingot, 1 redstone e 1 stick fazem 6, e um redstone_torch para cada). Com eles, rail construir põe no lugar' } : {}) };
 }
 
 // ---- models to look at before a free build: whole small drawings in the letters of build_plan, to copy, stretch and dress up ----
@@ -4104,7 +4117,7 @@ async function intoMine(me) {
   if (!m?.bottom || m.dimension !== plain(bot.game.dimension) || Math.hypot(m.x - bot.entity.position.x, m.z - bot.entity.position.z) > 160) return false;
   if (bot.entity.position.y > m.y - 5) {
     await travel(m.x, m.y, m.z, me);
-    await bigDrops(() => walk(new goals.GoalNear(m.bottom.x, m.bottom.y, m.bottom.z, 1), 90000)).catch(() => check(me));
+    if (!(await onFoot(m.bottom, 1, 90000, me))) await bigDrops(() => walk(new goals.GoalNear(m.bottom.x, m.bottom.y, m.bottom.z, 1), 90000)).catch(() => check(me));
   }
   return bot.entity.position.y < m.y - 4;
 }
@@ -4145,7 +4158,7 @@ async function mineTrip(args, me) {
     m.path = [...m.path, { what, from: key(from), to: key(at()), day: bot.time.day, ...(r.ores && Object.keys(r.ores).length ? { ores: r.ores } : {}) }].slice(-200);
     save();
   };
-  const goTo = async (p) => { await walk(new goals.GoalNear(p.x, p.y, p.z, 0), 45000).catch(() => check(me)); return at().distanceTo(p) < 1.6; };
+  const goTo = async (p) => { if (at().y < m.y + 1 && at().distanceTo(p) > 6 && await onFoot(p, 0, 90000, me)) return true; await walk(new goals.GoalNear(p.x, p.y, p.z, 0), 45000).catch(() => check(me)); return at().distanceTo(p) < 1.6; };
   me.progress = 'indo para a mina';
   const mouth = new Vec3(m.x, m.y, m.z);
   if (at().y > m.y - 4) {
@@ -5559,7 +5572,7 @@ const ops = {
       const found = {};
       let stop = '';
       await center();
-      if (whereIn(bot.entity.position.floored())) throw new Error('nunca cave dentro de casa ou da horta: saia, ou use mine_trip');
+      if (whereIn(bot.entity.position.floored()) && !(mine.pit && bot.entity.position.y < mine.pit.y - 10)) throw new Error('nunca cave dentro de casa ou da horta: saia, ou use mine_trip');
       let way = Object.hasOwn(LINE, toward || '') ? SIDES[toward] : SIDEWAYS.find((d) => mayDig(bot.blockAt(bot.entity.position.floored().plus(d).offset(0, -1, 0)))) || SIDEWAYS[0];
       const start = short(bot.entity.position);
       let steps = 0;

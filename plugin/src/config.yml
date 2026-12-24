@@ -1,0 +1,23 @@
+# The door the connectors come in by. 127.0.0.1 = only from this machine. For a connector on another computer put 0.0.0.0
+# and open the port, or better, keep it closed and use a tunnel or a VPN: this is plain HTTP.
+bind: 127.0.0.1
+port: 25580
+
+# Made the first time the server starts. Whoever has it can read the chat and speak as the players below. Keep it to yourself.
+token: ''
+
+# The Minecraft names of the AI players. The door speaks only for these.
+ai-players: []
+
+# The only people whose words can become a server command. Empty: nobody, the players just play.
+operators: []
+
+# How the name of an AI player shows in the chat.
+chat-format: '<[AI] {player}> {message}'
+
+# Never run, whoever asks, not even inside /execute.
+blocked-commands: [stop, restart, reload, rl, op, deop, ban, ban-ip, banip, banlist, tempban, tempbanip, pardon, pardon-ip, pardonip, unban, unbanip,
+  whitelist, kickall, lp, luckperms, perm, perms, permission, permissions, pex, authme, login, l, register, reg, changepassword, unregister, premium,
+  freemium, logout, email, captcha, totp, 2fa, sudo, plugins, pl, plugman, save-off, save-on, save-all, debug, debugpaste, jfr, perf, spark, timings,
+  transfer, datapack, function, schedule, return, forceload, tick, setidletimeout, co, coreprotect, core, chunky, dynmap, dmap, geyser, floodgate,
+  viaversion, viabackwards, worldborder, wb, publish, essentials, ess, paper, spigot, bukkit, version, ver, about, icanhasbukkit, aiplayers]

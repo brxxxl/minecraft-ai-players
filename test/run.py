@@ -53,7 +53,7 @@ def rcon(command):
 
 
 home = tempfile.mkdtemp(prefix="ai-player-test-")
-body = subprocess.Popen(["node", os.path.join(ROOT, "body", "body.js")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+body = subprocess.Popen(["node", os.path.join(ROOT, "connector", "body", "body.js")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
                         env={**os.environ, "HOME": home, "MC_HOST": HOST, "MC_NAME": ME, "MC_PORT": str(PORT), "DEBUG": "1"})
 answers, events, last, failed = {}, queue.Queue(), 0, []
 

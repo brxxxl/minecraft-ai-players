@@ -9,3 +9,7 @@ recipes.json
 node_modules/
 __pycache__/
 *.log
+
+plugin/out/
+*.jar
+state/

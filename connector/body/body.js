@@ -1,5 +1,5 @@
 'use strict';
-// The player's body: a mineflayer player driven by bridge.py over stdin/stdout, one JSON object per line.
+// The player's body: a mineflayer player driven by ai_player.py over stdin/stdout, one JSON object per line.
 // She plays survival like anyone: gets hurt, hungry and killed, fights and hunts. There is no
 // anti-grief lock: dig, build, chests, machines, items and animals are all free. What picks its own targets (walking,
 // collect, tunnels) still goes for natural terrain and her own blocks, so she does not eat a house by accident.
@@ -5202,7 +5202,7 @@ const KITS = { tools: 10, guia: 60 };
 const kitAt = {};
 const HOMES = 3;  // what the server gives a player; as op she would have no limit
 
-// ---- what the bridge may ask for ----
+// ---- what the connector may ask for ----
 const ops = {
   status() {
     const p = bot.entity.position;

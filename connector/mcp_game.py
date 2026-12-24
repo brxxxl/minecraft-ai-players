@@ -1,4 +1,4 @@
-"""MCP server of the model's turns: hands every tool request to the bridge's socket, with the turn's token."""
+"""MCP server of the model's turns: hands every tool request to the connector's port, with the turn's token."""
 import json
 import os
 import socket
@@ -6,8 +6,8 @@ import sys
 
 
 def ask(**req):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.connect(os.environ.get("GAME_SOCK", "/run/ai-player/tools.sock"))
+    host, port = os.environ["GAME_ADDRESS"].rsplit(":", 1)
+    with socket.create_connection((host, int(port)), timeout=130) as s:
         s.sendall((json.dumps({**req, "turn": os.environ.get("GAME_TURN")}) + "\n").encode())
         return json.loads(s.makefile("rb").readline())
 

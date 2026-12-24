@@ -42,9 +42,9 @@ daemon_auto_start = false
 daemon_updates = false
 
 [mcp_servers.game]
-command = "/usr/bin/python3"
-args = ["-I", "/opt/ai-players/mcp_game.py"]
-env_vars = ["GAME_TURN", "GAME_SOCK"]
+command = {PYTHON}
+args = ["-I", {MCP}]
+env_vars = ["GAME_TURN", "GAME_ADDRESS"]
 default_tools_approval_mode = "approve"
 required = true
 startup_timeout_sec = 15

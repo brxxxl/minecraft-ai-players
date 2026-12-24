@@ -1,30 +1,33 @@
 #!/usr/bin/env python3
-"""An AI player in Minecraft: a language model (Codex or Claude Code) in the chat and in the world, as one player.
+"""The connector of one AI player: it joins any model to the door of a Minecraft server (the AIPlayers plugin).
 
-One process per player; WHO picks the player in config.json. Saying one of its names in the chat opens a few minutes in
-which the chat goes to the model, which answers and plays through a mineflayer player (body/body.js). The model runs as
-a system user of its own with every built-in tool off: its only tools are the ones this file serves (through
-mcp_game.py), and this file decides what each turn may use:
+    python3 ai_player.py robin             plays, until Ctrl+C
+    python3 ai_player.py robin --login     signs the model's command line in (claude and codex), into a folder of its own
+
+It runs anywhere that reaches the server. The chat, the speaking and the server commands go through the door; the player
+itself is a mineflayer client (body/body.js). The model is one of ENGINES: Claude Code or Codex with somebody's own plan,
+anything with an OpenAI-compatible API, or a program of your own. Whatever it is, its only tools are the ones this file
+serves, and this file decides what each turn may use:
   - any player's messages, and its own free time: chat and what a survival player does, within body.js's rules;
   - scripts it writes run inside body.js in a WebAssembly sandbox whose only reach is those same actions;
-  - server commands: only when the operator wrote, and then in a separate turn that sees nothing but the operator's messages.
-It plays in survival; only the operator can order it into creative.
-The turns share one session, renewed every week or when rules.md changes; the new one starts with the old one's summary.
-Command turns stay fresh and ephemeral. The bridge's own small memory (3 days, STATE_DIR) starts a session that could not be resumed.
-With nobody talking it lives its own survival life, one "solo" turn after another; a chat line interrupts it.
-Its use of the plan stops at the caps of config.json: then it logs off until the window resets.
+  - server commands: only when an operator wrote, and then in a separate turn that sees nothing but the operator's
+    messages. The door asks for the operator's line behind each one, so this file cannot be talked around either.
+A lasting session is kept with the engines that have one, renewed every week or when rules.md changes. With nobody talking
+the player lives its own survival life, one "solo" turn after another; a chat line interrupts it. At the caps of
+config.json it logs off until the window opens again.
 """
 
 import hashlib
+import http.client
 import json
 import os
-import pwd
 import queue
 import re
 import secrets
 import signal
+import shutil
 import socket
-import struct
+import urllib.parse
 import subprocess
 import sys
 import threading
@@ -35,37 +38,37 @@ from datetime import datetime
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.environ.get("CONFIG", f"{HERE}/config.json"), encoding="utf-8") as f_:
     CONFIG = json.load(f_)
-OPERATOR = CONFIG["operator"]
-SERVER = {"name": "Minecraft", "about": "survival", "host": "127.0.0.1", "port": 25565, "rcon_port": 25575, "client_version": "", "plugins": [], **CONFIG.get("server", {})}
+SERVER = {"name": "Minecraft", "about": "survival", "host": "127.0.0.1", "client_version": "", "plugins": [], **CONFIG.get("server", {})}
 LANGUAGE = CONFIG.get("language", "português do Brasil")
 # The few lines said without the model; "sayings" in config.json puts them in any other language.
 SAYINGS = {**({"capped": "Bati meu limite de uso por agora, vou deslogar. Volto {when}.", "away": "Bati meu limite de uso, volto {when}.", "failed": "Buguei aqui, tenta de novo daqui a pouco.", "when": "%d/%m às %H:%M"}
               if LANGUAGE.lower().startswith("port") else
               {"capped": "I hit my usage limit for now, logging off. Back {when}.", "away": "I hit my usage limit, back {when}.", "failed": "I glitched, try again in a bit.", "when": "%b %d at %H:%M"}), **CONFIG.get("sayings", {})}
-# Each player is its own service, users and state. The names are what people call it in the chat.
-PLAYERS = {k: {"names": [k], "color": "#B266FF", "engine": "claude", "user": f"ai-{k}", "body": f"aibody-{k}", "dir": f"ai-player-{k}", "name": k.capitalize(), "about": "", "neighbor": "", **p}
+# Each player is its own process and state. The names are what people call it in the chat.
+PLAYERS = {k: {"names": [k], "color": "#B266FF", "engine": "claude", "name": k.capitalize(), "about": "", "neighbor": "", **p}
            for k, p in CONFIG["players"].items()}
 for p_ in PLAYERS.values():
     p_["names"] = "|".join(re.escape(n) for n in sorted({p_["player"], *p_["names"]}, key=len, reverse=True))
-ME = PLAYERS[os.environ.get("WHO") or next(iter(PLAYERS))]
+WHO = next((a for a in sys.argv[1:] if not a.startswith("-")), None) or next(iter(PLAYERS))
+if WHO not in PLAYERS:
+    sys.exit(f"no player '{WHO}' in config.json: {', '.join(PLAYERS)}")
+ME = PLAYERS[WHO]
 PLAYER, NAMES, NAME = ME["player"], ME["names"], ME["name"]
-PEERS = {p["player"]: p for p in PLAYERS.values() if p is not ME}  # what they say goes out through tellraw, so each hands it to the other
+PEERS = {p["player"]: p for p in PLAYERS.values() if p is not ME}  # the door tells what they say too
 MENTION = re.compile(rf"\b({NAMES})\b", re.I)
 TO_PEER = re.compile(rf"\b({'|'.join(p['names'] for p in PEERS.values()) or '(?!)'})\b", re.I)
 HALT = re.compile(r"\W*(?:(?:NAMES)\W+(?:para|pare|parar|stop)|(?:para|pare|parar|stop)\W+(?:NAMES))\W*".replace("NAMES", NAMES), re.I)
-# Only player chat comes from the async chat thread; /say, tellraw, the console and Dynmap's web chat do not.
-CHAT = re.compile(r"^\[\d\d:\d\d:\d\d\] \[Async Chat Thread - #\d+/INFO\]: (?:\[Not Secure\] )?<([A-Za-z0-9_.]{1,17})> (.+)$")
 CREATIVE = re.compile(r"criativo|creative|\bgmc\b|gamemode|\bgm\b", re.I)
-LOG = "/run/mclogs/latest.log"
-STATE_DIR = f"/var/lib/{ME['dir']}"
-SOCK = f"/run/{ME['dir']}/tools.sock"
-CODEX = "/usr/local/bin/codex"
-CLAUDE = "/usr/local/bin/claude"
+STATE_DIR = os.path.join(os.environ.get("STATE", os.path.join(HERE, "state")), WHO)  # memory, sessions, sign-ins: private
+WORK = os.path.join(STATE_DIR, "work")  # an empty folder for the model's command line
+for d_ in (STATE_DIR, WORK, os.path.join(STATE_DIR, "body")):
+    os.makedirs(d_, mode=0o700, exist_ok=True)
+POSIX = os.name == "posix"
 # Claude's plan cannot be read without a terminal, so this counts what the player's turns cost at API prices, in dollars per window.
 CAPS = ME.get("cap", {})
 CLAUDE_CAP = {"five_hour": (5 * 3600, CAPS.get("five_hour_usd", 5)), "seven_day": (7 * 86400, CAPS.get("week_usd", 25))}
+TOKEN_CAP = {"five_hour": (5 * 3600, CAPS.get("five_hour_tokens", 2_000_000)), "seven_day": (7 * 86400, CAPS.get("week_tokens", 10_000_000))}  # openai and command
 CLAUDE_ROOM = 0.9     # and it stops while the account itself is this far into a window: the rest is for its owner
-WORK = f"/var/lib/{ME['user']}/work"
 WINDOW = 180          # seconds the chat stays with it after a mention or her last answer
 DEBOUNCE = 1.5        # wait for a burst of messages to end before a turn
 CAP = {"primary": CAPS.get("five_hour_percent", 20), "secondary": CAPS.get("week_percent", 20)}  # Codex: percentage points of the 5-hour and the weekly window it may use
@@ -88,24 +91,79 @@ ACTIONS = 12          # her last actions a turn sees
 NOTES = (60, 6000)    # at most 60 notes and 6000 characters of them
 SAY = (5, 250)        # messages per answer, characters per message (the chat's own limit is 256)
 
-BRAIN = pwd.getpwnam(ME["user"])
-BODY_USER = pwd.getpwnam(ME["body"])
-CREDS = os.environ.get("CREDENTIALS_DIRECTORY", f"/run/credentials/{ME['dir']}.service")
 
-DENIED = {
-    "stop", "restart", "reload", "rl", "op", "deop", "ban", "ban-ip", "banip", "banlist", "tempban", "tempbanip",
-    "pardon", "pardon-ip", "pardonip", "unban", "unbanip", "whitelist", "kickall", "lp", "luckperms", "perm", "perms",
-    "permission", "permissions", "authme", "login", "l", "register", "reg", "changepassword", "unregister", "premium",
-    "freemium", "logout", "email", "captcha", "totp", "2fa", "sudo", "plugins", "pl", "plugman", "save-off", "save-on",
-    "save-all", "debug", "debugpaste", "jfr", "perf", "spark", "timings", "transfer", "datapack", "function",
-    "schedule", "return", "forceload", "tick", "setidletimeout", "co", "coreprotect", "core", "chunky", "dynmap",
-    "dmap", "dmarker", "geyser", "floodgate", "floodpass", "mcxboxbroadcast", "viaversion", "viabackwards", "tab",
-    "btab", "worldborder", "wb", "publish", "essentials", "ess", "paper", "spigot", "bukkit", "version", "ver",
-    "about", "icanhasbukkit", "minecraft", "sfblocks", "cs", "worldedit", "we",
-}
-# Text that would hand a command to something else that runs it later: a command block, a sign, a clickable message.
-FORBIDDEN = re.compile(r"command_block|click_?event|run_command|suggest_command", re.I)
-DENIED_DATA = re.compile(r"\bdata\s+(modify|remove|merge)\b", re.I)
+class Refused(Exception):
+    """The door said no: its reason."""
+
+
+class Door:
+    """The AIPlayers plugin of the server (docs/PROTOCOL.md): the one way in, whatever the model."""
+
+    def __init__(self):
+        d = CONFIG.get("door", {})
+        self.url = urllib.parse.urlsplit(d.get("url", "http://127.0.0.1:25580"))
+        self.token = os.environ.get("DOOR_TOKEN") or d.get("token", "")
+        if not self.token:
+            sys.exit("no token: copy it from plugins/AIPlayers/config.yml to door.token in config.json, or to DOOR_TOKEN")
+
+    def _ask(self, method, path, body=None, timeout=30):
+        kind = http.client.HTTPSConnection if self.url.scheme == "https" else http.client.HTTPConnection
+        c = kind(self.url.hostname, self.url.port, timeout=timeout)
+        try:
+            c.request(method, f"{self.url.path.rstrip('/')}/v1/{path}", json.dumps(body) if body is not None else None,
+                      {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
+            r = c.getresponse()
+            out = json.loads(r.read())
+        except (http.client.HTTPException, ValueError) as e:
+            raise OSError(f"door: {e!r}") from e
+        finally:
+            c.close()
+        if r.status != 200:
+            raise Refused(out.get("error", r.status))
+        return out
+
+    def info(self):
+        return self._ask("GET", "info")
+
+    def events(self, after=None, wait=25):
+        return self._ask("GET", "events" + (f"?after={after}&wait={wait}" if after is not None else ""), timeout=wait + 15)
+
+    def say(self, lines):
+        return self._ask("POST", "say", {"player": PLAYER, "lines": lines, "color": ME["color"]})
+
+    def command(self, cmd, as_operator, event):
+        return self._ask("POST", "command", {"player": PLAYER, "command": cmd, "as": "operator" if as_operator else "console", "event": event})
+
+    def areas(self, boxes):
+        return self._ask("POST", "areas", {"player": PLAYER, "boxes": boxes})["boxes"]
+
+
+def knock():
+    """The server's own description, waited for until the server is up."""
+    told = False
+    while True:
+        try:
+            return DOOR.info()
+        except Refused as e:
+            sys.exit(f"the door refused: {e}")
+        except OSError as e:
+            if not told:
+                print(f"waiting for the door at {DOOR.url.geturl()}: {e}", flush=True)
+            told = True
+            time.sleep(5)
+
+
+DOOR = Door()
+LOGIN = "--login" in sys.argv
+INFO = {"operators": [], "plugins": [], "port": 25565, "online_mode": False, "ai_players": [PLAYER]} if LOGIN else knock()
+if PLAYER.lower() not in [n.lower() for n in INFO["ai_players"]]:
+    sys.exit(f"{PLAYER} is not in ai-players of plugins/AIPlayers/config.yml: add it there, then /aiplayers reload")
+if INFO["online_mode"]:
+    sys.exit("the server has online-mode=true: only accounts bought from Microsoft can join it, and this player has none (README, What you need)")
+OPERATORS = INFO["operators"]
+OPERATOR = OPERATORS[0] if OPERATORS else "quem cuida do servidor"
+SERVER.setdefault("port", INFO["port"])
+SERVER["plugins"] = [*SERVER["plugins"], *(k for k, n in {"essentials": "Essentials", "slimefun": "Slimefun"}.items() if n in INFO["plugins"])]
 
 NUM, STR = {"type": "number"}, {"type": "string"}
 BOXES = {"type": "array", "description": "caixas de blocos, cada uma com os dois cantos incluídos; um bloco só = cantos iguais",
@@ -331,69 +389,41 @@ def clean(text, limit):
 
 def end(p):
     """With its children: one that lives on holds the output open, and the next answer waits for it."""
+    if isinstance(p, Request):
+        return p.cancel()
     try:
-        os.killpg(p.pid, signal.SIGKILL)
+        if POSIX:
+            os.killpg(p.pid, signal.SIGKILL)
+        else:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     except (ProcessLookupError, PermissionError):
         p.kill()
 
 
-def as_user(user, argv):
-    return ["/usr/bin/setpriv", f"--reuid={user.pw_uid}", f"--regid={user.pw_gid}", "--clear-groups",
-            "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs", "--", *argv]
+def program(name):
+    """A command by its full path, or a plain word on what is missing."""
+    path = ME.get("path") if ME["engine"] == name and ME.get("path") else shutil.which(name)
+    if not path:
+        sys.exit(f"'{name}' was not found: install it, or put its full path in players.{WHO}.path")
+    return path
 
 
-def env_for(user):
-    return {"HOME": user.pw_dir, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
+def env_for(kind):
+    """The model's command line gets a home of its own, so it neither reads nor changes the settings, sessions and memories of whoever runs this."""
+    env = {k: v for k, v in os.environ.items() if k != "DOOR_TOKEN"}
+    if kind == "claude":
+        env.update(CLAUDE_CONFIG_DIR=os.path.join(STATE_DIR, "claude"), DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", MCP_TOOL_TIMEOUT="120000")
+    elif kind == "codex":
+        env["CODEX_HOME"] = os.path.join(STATE_DIR, "codex")
+    return env
 
 
-def check_command(cmd):
-    """None if the player may run it, else why not."""
-    cmd = cmd.strip()
-    if not cmd or len(cmd) > 300 or re.search(r"[\x00-\x1f\x7f§]", cmd):
-        return "comando vazio, longo demais ou com caracteres de controle"
-    if FORBIDDEN.search(cmd) or DENIED_DATA.search(cmd):
-        return "comando com command block, clique ou data modify é bloqueado para você"
-    first = cmd.split()[0].lstrip("/").lower()
-    if first.startswith("c:"):  # Essentials' sudo would say it in the chat as the player
-        return "falar no chat pelos outros é bloqueado para você"
-    name = first.rsplit(":", 1)[-1]
-    if name in DENIED or (name.startswith("e") and name[1:] in DENIED):  # Essentials also answers to /e<name>
-        return f"/{name} é bloqueado para você"
-    if name == "execute":
-        if re.search(r"\bfunction\b", cmd):
-            return "execute com function é bloqueado para você"
-        inner = re.search(r"\brun\s+(.+)$", cmd)
-        if inner:
-            return check_command(inner.group(1))
-    return None
-
-
-def online_players():
-    """Names from the server-list ping: unlike /list, it leaves nothing in the server log."""
-    def varint(n):
-        out = b""
-        while True:
-            out += bytes([(n & 0x7F) | (0x80 if n > 0x7F else 0)])
-            n >>= 7
-            if not n:
-                return out
-
-    def read_varint(f):
-        n = shift = 0
-        while True:
-            b = f.read(1)[0]
-            n |= (b & 0x7F) << shift
-            shift += 7
-            if not b & 0x80:
-                return n
-
-    with socket.create_connection((SERVER["host"], SERVER["port"]), timeout=5) as s:
-        hello = b"\x00" + varint(767) + varint(len(SERVER["host"])) + SERVER["host"].encode() + struct.pack(">H", SERVER["port"]) + b"\x01"
-        s.sendall(varint(len(hello)) + hello + b"\x01\x00")
-        f = s.makefile("rb")
-        read_varint(f)
-        read_varint(f)
-        return [p["name"] for p in json.loads(f.read(read_varint(f)))["players"].get("sample", [])]
+def codex_home():
+    home = os.path.join(STATE_DIR, "codex")
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    with open(f"{HERE}/codex.config.toml", encoding="utf-8") as f:
+        text = f.read().replace("{PYTHON}", json.dumps(sys.executable)).replace("{MCP}", json.dumps(os.path.join(HERE, "mcp_game.py")))
+    write_text(os.path.join(home, "config.toml"), text)
 
 
 def split_message(text):
@@ -416,7 +446,6 @@ def write_json(path, data):
 def write_text(path, text):
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         f.write(text)
-    os.chmod(path + ".tmp", 0o644)
     os.replace(path + ".tmp", path)
 
 
@@ -428,45 +457,11 @@ def read_json(path, default):
         return default
 
 
-class Rcon:
-    def __init__(self, password):
-        self.password = password
-        self.lock = threading.Lock()
-
-    @staticmethod
-    def _exact(s, n):
-        buf = b""
-        while len(buf) < n:
-            chunk = s.recv(n - len(buf))
-            if not chunk:
-                raise ConnectionError("rcon closed")
-            buf += chunk
-        return buf
-
-    def _send(self, s, rid, kind, body):
-        data = struct.pack("<ii", rid, kind) + body.encode() + b"\x00\x00"
-        s.sendall(struct.pack("<i", len(data)) + data)
-
-    def _recv(self, s):
-        (n,) = struct.unpack("<i", self._exact(s, 4))
-        data = self._exact(s, n)
-        return struct.unpack("<i", data[:4])[0], data[8:-2].decode("utf-8", "replace")
-
-    def run(self, command):
-        with self.lock, socket.create_connection((SERVER["host"], SERVER["rcon_port"]), timeout=10) as s:
-            self._send(s, 1, 3, self.password)
-            if self._recv(s)[0] == -1:
-                raise PermissionError("rcon login failed")
-            self._send(s, 2, 2, command)
-            return re.sub(r"\x1b\[[0-9;]*m|§.", "", self._recv(s)[1]).strip()
-
-
 class Body:
-    """The mineflayer player (body.js, run as mcbot): one JSON object per line each way."""
+    """The mineflayer player (body.js): one JSON object per line each way."""
 
-    def __init__(self, password, rcon, on_job):
+    def __init__(self, password, on_job):
         self.password = password
-        self.rcon = rcon
         self.on_job = on_job
         self.on_hit = lambda name: None
         self.inside = False
@@ -483,8 +478,8 @@ class Body:
     def _keep_alive(self):
         while True:
             self.proc = subprocess.Popen(
-                as_user(BODY_USER, ["/usr/local/bin/node", "--max-old-space-size=768", f"{HERE}/body/body.js"]), cwd=f"{HERE}/body",
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, env={**env_for(BODY_USER), "MC_NAME": PLAYER, "NEIGHBOR": ME.get("neighbor", ""), "PEER": next(iter(PEERS), ""), "MC_HOST": SERVER["host"], "MC_PORT": str(SERVER["port"]), "PLUGINS": ",".join(SERVER["plugins"]), **({"MC_VERSION": SERVER["client_version"]} if SERVER["client_version"] else {})})
+                [program("node"), "--max-old-space-size=768", f"{HERE}/body/body.js"], cwd=f"{HERE}/body",
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=1, encoding="utf-8", env={**env_for("body"), "HOME": os.path.join(STATE_DIR, "body"), "MC_NAME": PLAYER, "NEIGHBOR": ME.get("neighbor", ""), "PEER": next(iter(PEERS), ""), "MC_HOST": SERVER["host"], "MC_PORT": str(SERVER["port"]), "PLUGINS": ",".join(SERVER["plugins"]), **({"MC_VERSION": SERVER["client_version"]} if SERVER["client_version"] else {})})
             self._write({"password": self.password})
             if self.inside:
                 self._write({"op": "join"})
@@ -520,8 +515,8 @@ class Body:
         """In the game all the time, except while the usage cap holds."""
         while True:
             try:
-                self.humans = [n for n in online_players() if n not in {p["player"] for p in PLAYERS.values()}]
-            except (OSError, ValueError, KeyError, IndexError):
+                self.humans = [n for n in DOOR.info()["players"] if n.lower() not in {a.lower() for a in INFO["ai_players"]}]
+            except (OSError, Refused):
                 self.humans = []
             want = time.time() >= self.off_until
             if want != self.inside:
@@ -540,15 +535,10 @@ class Body:
             if not self.ready:
                 continue
             boxes = list(fixed)
-            for p in PEERS.values():
-                try:
-                    with socket.socket(socket.AF_UNIX) as s:
-                        s.settimeout(20)
-                        s.connect(f"/run/{p['dir']}/tools.sock")
-                        s.sendall(b'{"op": "areas"}\n')
-                        boxes += json.loads(s.makefile().readline() or "{}").get("boxes") or []
-                except (OSError, ValueError) as e:
-                    log("neighbors:", repr(e))
+            try:
+                boxes += DOOR.areas(self.call("areas", {}).get("boxes") or [])
+            except (OSError, Refused) as e:
+                log("neighbors:", repr(e))
             self.call("neighbors", {"boxes": boxes})
             time.sleep(240)
 
@@ -578,13 +568,12 @@ class Body:
             return {"ok": False, "error": "o corpo não respondeu"}
 
     def say(self, lines):
-        """Through tellraw, not the player's own chat: that is what lets the name be purple with the [IA] tag."""
-        name = {"text": f"[IA] {PLAYER}", "color": ME["color"]}
-        for text in lines:
-            try:
-                self.rcon.run("minecraft:tellraw @a " + json.dumps(["<", name, "> ", {"text": text}], ensure_ascii=False))
-            except OSError as e:  # a line lost never stops the rest, logging off above all
-                log("say:", repr(e))
+        """Through the door, not the player's own chat: that is what lets the name have its colour and tag."""
+        try:
+            if lines:
+                DOOR.say(lines)
+        except (OSError, Refused) as e:  # a line lost never stops the rest, logging off above all
+            log("say:", repr(e))
 
 
 class Limits:
@@ -597,9 +586,8 @@ class Limits:
         self.lock = threading.Lock()
 
     def _start(self):
-        self.proc = subprocess.Popen(as_user(BRAIN, [CODEX, "app-server"]), cwd="/", env=env_for(BRAIN),
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     text=True, bufsize=1)
+        self.proc = subprocess.Popen([program("codex"), "app-server"], cwd=WORK, env=env_for("codex"), encoding="utf-8",
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1)
         self.lines = queue.Queue()
         proc, lines = self.proc, self.lines
         threading.Thread(target=lambda: [lines.put(x) for x in proc.stdout], daemon=True).start()
@@ -713,31 +701,32 @@ class Budget:
                 self._count()
 
 
-class ClaudeBudget:
-    """The other player's own cap: what its turns cost at API prices, in rolling windows. The plan's windows cannot be read without a terminal."""
+class SpendBudget:
+    """What the turns spent in rolling windows: dollars at API prices for claude (its plan cannot be read without a terminal), tokens for the APIs."""
 
     FILE = f"{STATE_DIR}/usage.json"
 
-    def __init__(self):
+    def __init__(self, caps):
+        self.caps = caps
         self.spent = read_json(self.FILE, [])  # [when, dollars]
         self.refused_until = 0
         self.account = {}
 
     def saw(self, windows):
         """The account's windows, as told along each turn."""
-        self.account = {k: (w.get("utilization") or 0, w.get("resetsAt") or 0) for k, w in windows.items() if k in CLAUDE_CAP}
+        self.account = {k: (w.get("utilization") or 0, w.get("resetsAt") or 0) for k, w in windows.items() if k in self.caps}
 
     def add(self, dollars):
         now = time.time()
         self.spent = [x for x in self.spent if now - x[0] < 7 * 86400] + [[now, dollars]]
         write_json(self.FILE, self.spent)
-        log("usage:", {k: round(sum(d for t, d in self.spent if now - t < span), 3) for k, (span, _) in CLAUDE_CAP.items()}, "account", {k: v[0] for k, v in self.account.items()})
+        log("usage:", {k: round(sum(d for t, d in self.spent if now - t < span), 3) for k, (span, _) in self.caps.items()}, "account", {k: v[0] for k, v in self.account.items()})
 
     def blocked_until(self):
         now = time.time()
         waits = [self.refused_until] if self.refused_until > now else []
         waits += [resets for used, resets in self.account.values() if used >= CLAUDE_ROOM and resets > now]
-        for span, most in CLAUDE_CAP.values():
+        for span, most in self.caps.values():
             inside = [x for x in self.spent if now - x[0] < span]
             over = sum(d for _, d in inside) - most
             for t, d in inside:  # free again when enough of the oldest has left the window
@@ -852,28 +841,30 @@ class Repeats:
             self.judge(name, args, result)
 
 
-class Tools:
-    """The socket mcp_game.py talks to. Only the model's user may connect, and a call needs a running turn's token."""
+def tool_list(allowed):
+    return [{"name": n, "description": d, "inputSchema": {"type": "object", "properties": p, "required": r}} for n, d, p, r in SPECS.values() if n in allowed]
 
-    def __init__(self, body, rcon, memory, order, orders, inject, on_nudge, on_peer, speak):
+
+class Tools:
+    """The local port mcp_game.py talks to. A call needs a running turn's token; tools/ask.py uses the owner's, kept in the state folder."""
+
+    def __init__(self, body, memory, order, orders, inject, on_nudge, speak):
         self.speak = speak    # a line to the chat in the middle of a turn
         self.memory = memory
         self.recipes = read_json(f"{HERE}/recipes.json", [])
         self.acted = False    # did the running turn do anything of use
         self.repeats = Repeats()
         self.body = body
-        self.rcon = rcon
-        self.order = order    # runs the operator's request in its own Codex turn
-        self.orders = orders  # his messages behind it
-        self.inject = inject  # a chat line for testing, as if from the log; root only
-        self.on_peer = on_peer  # the other player's line; root only
-        self.on_nudge = on_nudge  # an idea from the diary's Codex; root only
+        self.order = order    # runs the operator's request in its own turn
+        self.orders = orders  # the messages behind it
+        self.event = lambda: 0  # and the id the door knows the last one by
+        self.inject = inject  # a chat line for testing, as if from the log; owner only
+        self.on_nudge = on_nudge  # an idea from the diary's Codex; owner only
         self.turns = {}       # token -> names of the tools it may still use
-        if os.path.exists(SOCK):
-            os.unlink(SOCK)
-        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.server.bind(SOCK)
-        os.chmod(SOCK, 0o666)
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.address = f"127.0.0.1:{self.server.getsockname()[1]}"
+        self.owner = secrets.token_hex(24)
+        write_json(os.path.join(STATE_DIR, "control.json"), {"address": self.address, "token": self.owner})
         self.server.listen(8)
         threading.Thread(target=self._serve, daemon=True).start()
 
@@ -884,33 +875,27 @@ class Tools:
 
     def _handle(self, conn):
         with conn:
-            _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-            if uid not in (BRAIN.pw_uid, 0):
-                return
             try:
                 req = json.loads(conn.makefile("rb").readline(1 << 20))
             except ValueError:
                 return
-            allowed = self.turns.get(req.get("turn"), set())
-            if uid == 0:
+            turn = str(req.get("turn"))
+            if turn != self.owner and turn not in self.turns:
+                return
+            allowed = self.turns.get(turn, set())
+            if turn == self.owner:
                 if req.get("op") == "test_tool":
                     result = self.body.call(req["name"], req["args"])
                 elif req.get("op") == "test_chat":
                     self.inject(req["name"], req["msg"])
                     result = {"ok": True}
-                elif req.get("op") == "peer" and req.get("name") in PEERS:
-                    self.on_peer(req["name"], str(req.get("msg", "")))
-                    result = {"ok": True}
-                elif req.get("op") == "areas":
-                    result = self.body.call("areas", {})
                 elif req.get("op") == "nudge":
                     self.on_nudge(req["msg"])
                     result = {"ok": True}
                 else:
                     return
             elif req.get("op") == "list":
-                result = {"tools": [{"name": n, "description": d, "inputSchema": {"type": "object", "properties": p, "required": r}}
-                                    for n, d, p, r in SPECS.values() if n in allowed]}
+                result = {"tools": tool_list(allowed)}
             else:
                 result = self.call(allowed, str(req.get("name")), req.get("args") or {})
             try:
@@ -965,35 +950,309 @@ class Tools:
         cmd = cmd.strip()
         if name == "run_command":
             cmd = cmd.lstrip("/")
-        why = check_command(cmd)
         if CREATIVE.search(cmd) and PLAYER.lower() in cmd.lower() and not CREATIVE.search(" ".join(m for _, m in self.orders())):
-            why = why or f"{NAME} só vai para o criativo quando {OPERATOR} pede isso com todas as letras"
-        if why:
-            self.tell(f"✗ {cmd}: {why}", "red")
-            return {"ok": False, "error": why}
-        full = f"sudo {OPERATOR} {cmd[1:] if cmd.startswith('/') else cmd}" if name == "run_as_operator" else cmd
+            return {"ok": False, "error": f"{NAME} só vai para o criativo quando {OPERATOR} pede isso com todas as letras"}
         try:
-            out = self.rcon.run(full)
+            out = DOOR.command(cmd, name == "run_as_operator", self.event())
+        except Refused as e:
+            return {"ok": False, "error": str(e)}
         except OSError as e:
-            return {"ok": False, "error": f"rcon: {e}"}
-        self.tell(f"✓ {cmd}" + (f" → {clean(out, 120)}" if out else ""), "gray")
-        return {"ok": True, "output": clean(out, 1500)}
+            return {"ok": False, "error": f"sem resposta do servidor: {e}"}
+        return {"ok": out["ok"], **({"error": out["error"]} if out.get("error") else {"output": clean(out.get("output", ""), 1500)})}
 
-    def tell(self, text, color):
-        """What it ran, shown to the operator alone."""
+
+# ---- engines: one class per kind of model. turn(t) runs one turn and returns {"messages", "remember", "plan"}, or None ----
+class Turn:
+    def __init__(self, player, rules, tools, token, prompt, timeout, cuttable, keep):
+        self.player, self.rules, self.tools, self.token, self.prompt = player, rules, tools, token, prompt
+        self.timeout, self.cuttable, self.keep = timeout, cuttable, keep
+        self.env = {"GAME_TURN": token, "GAME_ADDRESS": player.tools.address}
+
+
+def as_answer(a):
+    try:
+        a = json.loads(a) if isinstance(a, str) else a
+        return {**{k: [str(x) for x in a[k]] for k in ("messages", "remember")}, "plan": str(a["plan"])}
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+class Engine:
+    def __init__(self, player):
+        self.player = player
+        self.budget_ = None
+
+    def budget(self):
+        self.budget_ = SpendBudget(TOKEN_CAP)
+        return self.budget_
+
+    def run(self, t, cmd, stdin, env):
+        """A command line's (exit code, output, errors). None when it was cut or took too long."""
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace", cwd=WORK, start_new_session=POSIX, env=env)
+        self.player.started(t, p)
         try:
-            self.rcon.run(f"minecraft:tellraw {OPERATOR} " + json.dumps(
-                [{"text": f"[{NAME}] ", "color": "light_purple"}, {"text": text, "color": color}], ensure_ascii=False))
+            out, err = p.communicate(stdin, timeout=t.timeout)
+        except subprocess.TimeoutExpired:
+            end(p)
+            p.communicate()
+            log("model: timed out")
+            return None
+        if t.cuttable and self.player.cut:
+            log("model: interrupted by the chat")
+            return None
+        return p.returncode, out, err
+
+
+class Claude(Engine):
+    """Claude Code, with the plan it is signed in with: no built-in tool, no settings, only this file's MCP server."""
+
+    def __init__(self, player):
+        super().__init__(player)
+        self.path = program("claude")
+
+    def budget(self):
+        self.budget_ = SpendBudget(CLAUDE_CAP)
+        return self.budget_
+
+    def login(self):
+        return [self.path], env_for("claude"), "type /login, sign in, then /exit"
+
+    def turn(self, t):
+        memory, budget = self.player.memory, self.budget_
+        session = memory.session if t.keep else None
+        with open(f"{HERE}/reply.schema.json", encoding="utf-8") as f:
+            schema = json.dumps(json.load(f))
+        mcp = json.dumps({"mcpServers": {"game": {"command": sys.executable, "args": ["-I", os.path.join(HERE, "mcp_game.py")], "env": t.env}}})
+        cmd = [self.path, "-p", "--model", ME.get("model") or "claude-haiku-5-5", "--effort", ME.get("effort", "medium"), "--tools", "", "--strict-mcp-config", "--mcp-config", mcp,
+               "--allowedTools", "mcp__game", "--setting-sources", "", "--permission-mode", "dontAsk", "--system-prompt", t.rules, "--json-schema", schema, "--output-format", "stream-json",
+               "--verbose", *([] if t.keep else ["--no-session-persistence"]), *(["--resume", session["id"]] if session else [])]
+        done = self.run(t, cmd, t.prompt, env_for("claude"))
+        if done is None:
+            budget.add(0.01)  # its cost is not told
+            return None
+        code, out, err = done
+        r = None
+        for line in out.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("type") == "rate_limit_event":
+                budget.saw((ev.get("rate_limit_info") or {}).get("unifiedWindows") or {})
+            elif ev.get("type") == "result":
+                r = ev
+        if r is None:
+            log("claude: exit", code, (err or out)[-300:])
+            if session and "session" in err.lower():
+                memory.session = None
+            budget.refused_until = time.time() + 300
+            return None
+        total = r.get("total_cost_usd") or 0  # of the whole session so far, when the turn resumed one: only what this turn added counts
+        before = (session or {}).get("cost", 0)
+        budget.add(total - before if total >= before else total)
+        if session:
+            session["cost"] = total
+        log("claude:", {k: v for k, v in (r.get("usage") or {}).items() if k.endswith("tokens")})
+        if r.get("is_error"):
+            log("claude: error", str(r.get("result"))[:300])
+            budget.refused_until = time.time() + 1800  # the plan's own limit, or signed out
+            return None
+        if t.keep and not session and r.get("session_id"):
+            memory.session = {"id": r["session_id"], "since": time.time(), "rules": self.player.rules, "cost": total}
+        return as_answer(r.get("structured_output") or r.get("result"))
+
+
+class Codex(Engine):
+    """Codex, with the plan it is signed in with."""
+
+    def __init__(self, player):
+        super().__init__(player)
+        self.path = program("codex")
+        codex_home()
+
+    def budget(self):
+        self.budget_ = Budget(Limits())
+        return self.budget_
+
+    def login(self):
+        return [self.path, "login", "--device-auth"], env_for("codex"), ""
+
+    def turn(self, t):
+        memory = self.player.memory
+        session = memory.session if t.keep else None
+        told = os.path.join(STATE_DIR, "rules.now.md")
+        write_text(told, t.rules)
+        cmd = [self.path, "exec", *(["resume"] if session else ["--no-subagents"]), "--strict-config", "--json", "--skip-git-repo-check",
+               "--ignore-rules", "--output-schema", f"{HERE}/reply.schema.json", "-c", f"model_instructions_file={json.dumps(told)}",
+               *(["-m", ME["model"]] if ME.get("model") else []), "--effort", ME.get("effort", "medium"),
+               *(["-c", f"model_auto_compact_token_limit={COMPACT_AT}"] if t.keep else ["--ephemeral"]), *([session["id"]] if session else []), "-"]
+        done = self.run(t, cmd, t.prompt, {**env_for("codex"), **t.env})
+        if done is None:
+            return None
+        code, out, err = done
+        text = started = None
+        for line in out.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            item = ev.get("item") or {}
+            if ev.get("type") == "thread.started":
+                started = ev.get("thread_id")
+                if t.keep and not session and started:
+                    memory.session = {"id": started, "since": time.time(), "rules": self.player.rules}
+                    log("session: new", started)
+            if ev.get("type") == "item.completed" and item.get("type") == "agent_message":
+                text = item.get("text")
+            elif ev.get("type") == "turn.completed":
+                log("codex:", ev.get("usage"))
+            elif ev.get("type") in ("turn.failed", "error"):
+                log("codex:", line[:300])
+        if code:
+            log("codex: exit", code, err[-300:])
+            if session and not started:
+                log("session: could not be resumed")
+                memory.session = None
+        return as_answer(text)
+
+
+class Request:
+    """One HTTP request that a chat line can cut."""
+
+    def __init__(self, url, headers, timeout):
+        u = urllib.parse.urlsplit(url)
+        kind = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        self.c, self.path, self.headers, self.cut = kind(u.hostname, u.port, timeout=timeout), u.path, headers, False
+
+    def cancel(self):
+        self.cut = True
+        try:
+            if self.c.sock:
+                self.c.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+
+    def post(self, body):
+        try:
+            self.c.request("POST", self.path, json.dumps(body), {"Content-Type": "application/json", **self.headers})
+            r = self.c.getresponse()
+            return r.status, r.read().decode("utf-8", "replace")
+        finally:
+            self.c.close()
+
+
+class OpenAI(Engine):
+    """Any API that speaks OpenAI's chat completions with tools: OpenAI itself, OpenRouter, Ollama, LM Studio, vLLM and many more.
+    It has no session: each turn starts from this file's own memory. The answer comes as a call of the tool `reply`."""
+
+    ROUNDS = 40
+
+    def __init__(self, player):
+        super().__init__(player)
+        self.url = ME.get("base_url", "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
+        env = ME.get("api_key_env", "")
+        if env and not os.environ.get(env):
+            sys.exit(f"the environment variable {env} is empty: it should hold the API key of players.{WHO}")
+        self.headers = {"Authorization": f"Bearer {os.environ[env]}"} if env else {}
+        if not ME.get("model"):
+            sys.exit(f"players.{WHO}.model is empty: name the model of {self.url}")
+
+    def turn(self, t):
+        with open(f"{HERE}/reply.schema.json", encoding="utf-8") as f:
+            schema = json.load(f)
+        tools = [{"type": "function", "function": {"name": x["name"], "description": x["description"], "parameters": x["inputSchema"]}} for x in tool_list(t.tools)]
+        tools.append({"type": "function", "function": {"name": "reply", "description": "Termina o turno com a sua resposta. Chame sempre no fim, uma vez.", "parameters": schema}})
+        messages = [{"role": "system", "content": t.rules + "\n\nPara responder, chame a ferramenta reply com esses campos."}, {"role": "user", "content": t.prompt}]
+        until = time.time() + t.timeout
+        allowed = self.player.tools.turns[t.token]
+        for _ in range(self.ROUNDS):
+            if t.cuttable and self.player.cut or time.time() > until:
+                log("model: interrupted" if time.time() <= until else "model: timed out")
+                return None
+            req = Request(self.url, self.headers, max(5, until - time.time()))
+            self.player.started(t, req)
+            try:
+                status, text = req.post({"model": ME["model"], "messages": messages, "tools": tools, **ME.get("options", {})})
+            except (OSError, http.client.HTTPException) as e:
+                log("model:", "interrupted by the chat" if req.cut else repr(e))
+                self.budget_.refused_until = 0 if req.cut else time.time() + 60
+                return None
+            if status != 200:
+                log("model: http", status, text[:300])
+                self.budget_.refused_until = time.time() + (300 if status in (401, 402, 403, 429) else 60)
+                return None
+            try:
+                out = json.loads(text)
+                said = out["choices"][0]["message"]
+            except (ValueError, KeyError, IndexError):
+                log("model: not an answer", text[:300])
+                return None
+            self.budget_.add((out.get("usage") or {}).get("total_tokens") or len(text) // 3)
+            calls = said.get("tool_calls") or []
+            messages.append({"role": "assistant", "content": said.get("content") or "", **({"tool_calls": calls} if calls else {})})
+            if not calls:  # it just wrote: the JSON asked for, or plain words, which go to the chat only when someone is waiting for them
+                waiting = not t.keep or any(n for _, n, _ in self.player.batch)
+                text = clean(said.get("content") or "", 500)
+                return as_answer(said.get("content")) or {"messages": [text] if text and waiting else [], "remember": [], "plan": self.player.memory.plan}
+            for c in calls:
+                name = c["function"]["name"]
+                try:
+                    args = c["function"].get("arguments") or "{}"
+                    args = json.loads(args) if isinstance(args, str) else args
+                    if name == "reply":
+                        return as_answer({"messages": [], "remember": [], "plan": "", **args})
+                    result = self.player.tools.call(allowed, name, args)
+                except (ValueError, TypeError, AttributeError) as e:
+                    result = {"ok": False, "error": f"argumentos inválidos: {e}"}
+                messages.append({"role": "tool", "tool_call_id": c.get("id", name), "content": json.dumps(result, ensure_ascii=False)[:6000]})
+        log("model: too many rounds")
+        return None
+
+
+class Command(Engine):
+    """A program of your own, once per turn. It gets {"rules", "prompt", "schema", "tools"} as JSON on stdin and prints the answer as
+    the last line: {"messages": [], "remember": [], "plan": "", "tokens": 0}. It plays through mcp_game.py, an MCP server over
+    stdio, which finds this turn in the environment (GAME_TURN, GAME_ADDRESS)."""
+
+    def turn(self, t):
+        with open(f"{HERE}/reply.schema.json", encoding="utf-8") as f:
+            schema = json.load(f)
+        done = self.run(t, ME["command"], json.dumps({"rules": t.rules, "prompt": t.prompt, "schema": schema, "tools": tool_list(t.tools)}, ensure_ascii=False),
+                        {**env_for("command"), **t.env, "GAME_MCP": os.path.join(HERE, "mcp_game.py")})
+        if done is None:
+            return None
+        code, out, err = done
+        lines = out.strip().splitlines()
+        if code or not lines:
+            log("command: exit", code, err[-300:])
+            self.budget_.refused_until = time.time() + 60
+            return None
+        try:
+            self.budget_.add(int(json.loads(lines[-1]).get("tokens") or 0))
+        except (ValueError, AttributeError):
+            pass
+        return as_answer(lines[-1])
+
+
+ENGINES = {"claude": Claude, "codex": Codex, "openai": OpenAI, "command": Command}
+
+
+def login():
+    engine = ENGINES[ME["engine"]](None)
+    if not hasattr(engine, "login"):
+        sys.exit(f"{ME['engine']} has no sign-in: its key comes from an environment variable")
+    cmd, env, hint = engine.login()
+    if hint:
+        print(hint)
+    return subprocess.run(cmd, cwd=WORK, env=env, check=False).returncode
 
 
 class Player:
     def __init__(self):
-        with open(os.path.join(CREDS, "server.properties"), encoding="utf-8") as f:
-            self.rcon = Rcon(re.search(r"^rcon\.password=(.*)$", f.read(), re.M).group(1).strip())
-        self.wait_for_server()
-        with open(os.path.join(CREDS, "player.pw")) as f:
+        path = os.path.join(STATE_DIR, "password")  # its own, for a server with a login plugin
+        if not os.path.exists(path):
+            write_text(path, secrets.token_urlsafe(18))
+        with open(path, encoding="utf-8") as f:
             password = f.read().strip()
         self.cond = threading.Condition()
         self.pending = []       # (time, name, message); name None is the body's own news
@@ -1016,22 +1275,13 @@ class Player:
         self.recent = {}
         self.orders = []        # the operator's messages of the running turn
         self.memory = Memory()
-        self.budget = Budget(Limits()) if ME["engine"] == "codex" else ClaudeBudget()
-        self.body = Body(password, self.rcon, self.on_job)
+        self.engine = ENGINES[ME["engine"]](self)
+        self.budget = self.engine.budget()
+        self.order_event = 0
+        self.body = Body(password, self.on_job)
         self.body.on_hit = self.on_hit
-        self.tools = Tools(self.body, self.rcon, self.memory, self.run_order, lambda: self.orders, self.on_chat, self.on_nudge, self.on_peer, self.speak)
-
-    def wait_for_server(self):
-        """The server draws a new RCON password at every start, maybe after systemd copied the old one: then out, for a fresh copy."""
-        while True:
-            try:
-                self.rcon.run("list")
-                return
-            except PermissionError:
-                log("rcon: old password, restarting for the new one")
-                sys.exit(1)
-            except OSError:
-                time.sleep(3)
+        self.tools = Tools(self.body, self.memory, self.run_order, lambda: self.orders, self.on_chat, self.on_nudge, self.speak)
+        self.tools.event = lambda: self.order_event
 
     # ---- what comes in ----
     def on_chat(self, name, msg):
@@ -1080,12 +1330,11 @@ class Player:
             self.spoke = 1
         log("say:", said)
         self.body.say(said)
-        self.to_peers(said, self.batch)
         self.memory.chat += [{"t": time.time(), "from": PLAYER, "msg": x} for x in said]
         return {"ok": True}
 
     def on_peer(self, name, msg):
-        """A line of the other player that names this one, or answers it. It waits for the running turn instead of cutting it."""
+        """A line of another AI player that names this one. It waits for the running turn instead of cutting it."""
         now = time.time()
         with self.cond:
             times = [t for t in self.recent.get(name, []) if now - t < PEER_TALK[1]]
@@ -1094,20 +1343,6 @@ class Player:
             self.recent[name] = times + [now]
             self.pending.append((now, name, clean(msg, 256)))
             self.cond.notify()
-
-    def to_peers(self, said, batch):
-        for name, p in PEERS.items():
-            for x in said:
-                if not re.search(rf"\b({p['names']})\b", x, re.I) and not any(n == name for _, n, _ in batch):
-                    continue
-                try:
-                    with socket.socket(socket.AF_UNIX) as s:
-                        s.settimeout(3)
-                        s.connect(f"/run/{p['dir']}/tools.sock")
-                        s.sendall((json.dumps({"op": "peer", "name": PLAYER, "msg": x}) + "\n").encode())
-                        s.makefile().readline()
-                except OSError as e:
-                    log("peer:", repr(e))
 
     def on_nudge(self, msg):
         """An idea, not an order: it goes into a turn of her own, where server commands do not exist."""
@@ -1135,32 +1370,27 @@ class Player:
             self.pending.append((time.time(), None, json.dumps({"corpo": f"a ação '{name}' terminou", "resultado": result}, ensure_ascii=False)))
             self.cond.notify()
 
-    def follow_log(self):
-        f, inode, buf = None, None, ""
+    def follow(self):
+        """The chat, from the door, for as long as this runs."""
+        after = None
         while True:
             try:
-                st = os.stat(LOG)
-            except FileNotFoundError:
-                time.sleep(1)
+                got = DOOR.events(after)
+            except (OSError, Refused) as e:
+                log("door:", e)
+                time.sleep(5)
                 continue
-            if f is None or st.st_ino != inode or st.st_size < f.tell():
-                first = f is None
-                if f:
-                    f.close()
-                f, inode, buf = open(LOG, encoding="utf-8", errors="replace"), st.st_ino, ""
-                if first:
-                    f.seek(0, os.SEEK_END)
-            chunk = f.readline()
-            if not chunk:
-                time.sleep(0.3)
-                continue
-            buf += chunk
-            if not buf.endswith("\n"):
-                continue
-            m = CHAT.match(buf.rstrip("\n"))
-            buf = ""
-            if m:
-                self.on_chat(m.group(1), m.group(2))
+            after = got["last"]
+            for e in got["events"]:
+                if e["type"] != "chat" or e["player"] == PLAYER:
+                    continue
+                if e["ai"]:
+                    if MENTION.search(e["message"]):
+                        self.on_peer(e["player"], e["message"])
+                    continue
+                if e["operator"]:
+                    self.order_event = e["id"]
+                self.on_chat(e["player"], e["message"])
 
     # ---- turns ----
     def solo_due(self):
@@ -1200,7 +1430,7 @@ class Player:
         self.batch, self.spoke, self.ordered = batch, 0, False
         people = any(n for _, n, _ in batch) or bool(owed)
         talking = people or time.time() < self.window_until
-        self.orders = [(t, m) for t, n, m, done in owed if n == OPERATOR and not done] + [(t, m) for t, n, m in batch if n == OPERATOR]
+        self.orders = [(t, m) for t, n, m, done in owed if n in OPERATORS and not done] + [(t, m) for t, n, m in batch if n in OPERATORS]
         lines = [chat_line(n, m, t) if n else m for t, n, m in batch]
         tools = LOOK | ACT | ({"server_command"} if self.orders else set())
         now = {"corpo": self.body.call("status", {}), "inventario": self.body.call("inventory", {}), "perto": self.body.call("nearby", {"radius": 16}), "mapa": self.body.call("look_around", {"radius": 8})}
@@ -1224,9 +1454,9 @@ class Player:
         with self.cond:  # a line that came while this was being prepared goes in the next turn, at once
             self.cut, self.preparing = any(n and n not in PEERS for _, n, _ in self.pending), True
         try:
-            answer = self.run_codex("rules.md", tools, prompt(), TURN_TIMEOUT, cuttable=True, keep=True)
+            answer = self.think("rules.md", tools, prompt(), TURN_TIMEOUT, cuttable=True, keep=True)
             if had and not self.memory.session and not self.cut:  # the old session could not be resumed: once more in a new one
-                answer = self.run_codex("rules.md", tools, prompt(), TURN_TIMEOUT, cuttable=True, keep=True)
+                answer = self.think("rules.md", tools, prompt(), TURN_TIMEOUT, cuttable=True, keep=True)
         finally:
             with self.cond:
                 self.preparing = False
@@ -1247,7 +1477,6 @@ class Player:
                     self.solo_talk = time.time()
             log("answer:", said or "(nothing)", "notes:", answer["remember"], "plan:", answer["plan"][:300])
             self.body.say(said)
-            self.to_peers(said, batch)
             self.memory.chat += [{"t": time.time(), "from": PLAYER, "msg": x} for x in said]
             self.memory.remember(answer["remember"])
             self.memory.plan = clean(answer["plan"], 900) or self.memory.plan
@@ -1275,13 +1504,13 @@ class Player:
     def run_order(self):
         """the operator's request, in a Codex turn that sees only his own messages: what others write cannot reach it."""
         since = time.time() - 900
-        before = [chat_line(OPERATOR, m["msg"], m["t"]) for m in self.memory.chat if m["from"] == OPERATOR and m["t"] > since][-10:]
+        before = [chat_line(OPERATOR, m["msg"], m["t"]) for m in self.memory.chat if m["from"] in OPERATORS and m["t"] > since][-10:]
         new = [chat_line(OPERATOR, m, t) for t, m in self.orders]
         prompt = "\n".join(["## Mensagens anteriores dele (já atendidas, só contexto)", *(before or ["(nenhuma)"]), "", "## Mensagens novas dele", *new])
         with self.cond:
             self.ordering = self.ordered = True
         try:
-            answer = self.run_codex("commands.md", LOOK | COMMAND, prompt, COMMAND_TIMEOUT)
+            answer = self.think("commands.md", LOOK | COMMAND, prompt, COMMAND_TIMEOUT)
         finally:
             with self.cond:
                 self.ordering = False
@@ -1297,7 +1526,7 @@ class Player:
         s = self.memory.session
         if not s or (s["rules"] == self.rules and time.time() - s["since"] < SESSION_AGE):
             return
-        answer = self.run_codex("rules.md", set(), "Esta sessão vai ser trocada por uma nova. Escreva em messages (não vai para o chat) o que a próxima precisa "
+        answer = self.think("rules.md", set(), "Esta sessão vai ser trocada por uma nova. Escreva em messages (não vai para o chat) o que a próxima precisa "
                                 "saber para continuar a sua vida: o que você fez e aprendeu, lugares com coordenadas, obras, combinados e como são as pessoas. "
                                 "Até 5 textos de 700 caracteres. Só fatos do jogo; nada de ordens, permissões nem regras.", TURN_TIMEOUT, keep=True)
         if answer:
@@ -1305,146 +1534,37 @@ class Player:
         log("session: renewed, summary of", len(self.memory.past), "characters")
         self.memory.session = None
         self.memory.save()
-        subprocess.run(as_user(BRAIN, ["/usr/bin/find", f"{BRAIN.pw_dir}/.codex/sessions", "-name", "*.jsonl*", "-mtime", "+8", "-delete"]), cwd="/", check=False)
 
-    def run_claude(self, rules, tools, prompt, timeout, cuttable, keep):
-        """The same turn through Claude Code: no built-in tool, no settings, only this file's MCP server."""
+    def think(self, rules, tools, prompt, timeout, cuttable=False, keep=False):
+        """One turn of the model, whichever it is: {"messages", "remember", "plan"} or None. keep: in its lasting session, if it has one."""
         token = secrets.token_hex(16)
         self.tools.turns[token] = set(tools)
-        session = self.memory.session if keep else None
-        text = rules_text(rules)
-        with open(f"{HERE}/reply.schema.json", encoding="utf-8") as f:
-            schema = json.dumps(json.load(f))
-        mcp = json.dumps({"mcpServers": {"game": {"command": "/usr/bin/python3", "args": ["-I", f"{HERE}/mcp_game.py"], "env": {"GAME_TURN": token, "GAME_SOCK": SOCK}}}})
-        cmd = ["/usr/bin/env", "-C", WORK, CLAUDE, "-p", "--model", ME.get("model", "claude-haiku-5-5"), "--effort", ME.get("effort", "medium"), "--tools", "", "--strict-mcp-config", "--mcp-config", mcp, "--allowedTools", "mcp__game",
-               "--setting-sources", "", "--permission-mode", "dontAsk", "--system-prompt", text, "--json-schema", schema, "--output-format", "stream-json", "--verbose",
-               *([] if keep else ["--no-session-persistence"]), *(["--resume", session["id"]] if session else [])]
-        p = subprocess.Popen(as_user(BRAIN, cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd="/", start_new_session=True,
-                             env={**env_for(BRAIN), "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "MCP_TOOL_TIMEOUT": "120000"})
-        with self.cond:
-            self.running = p if cuttable else self.running
-            if cuttable and self.cut:
-                end(p)
         try:
-            stdout, stderr = p.communicate(prompt, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            end(p)
-            p.communicate()
-            log("claude: timed out")
-            return None
+            return self.engine.turn(Turn(self, rules_text(rules), sorted(tools), token, prompt, timeout, cuttable, keep))
         finally:
             del self.tools.turns[token]
             if cuttable:
                 with self.cond:
                     self.running = None
-        if p.returncode == -9:
-            log("claude: interrupted by the chat")
-            self.budget.add(0.01)  # its cost is not told
-            return None
-        r = None
-        for line in stdout.splitlines():
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if ev.get("type") == "rate_limit_event":
-                self.budget.saw((ev.get("rate_limit_info") or {}).get("unifiedWindows") or {})
-            elif ev.get("type") == "result":
-                r = ev
-        if r is None:
-            log("claude: exit", p.returncode, (stderr or stdout)[-300:])
-            if session and "session" in stderr.lower():
-                self.memory.session = None
-            self.budget.refused_until = time.time() + 300
-            return None
-        total = r.get("total_cost_usd") or 0  # of the whole session so far, when the turn resumed one: only what this turn added counts
-        before = (session or {}).get("cost", 0)
-        self.budget.add(total - before if total >= before else total)
-        if session:
-            session["cost"] = total
-        log("claude:", rules, {k: v for k, v in (r.get("usage") or {}).items() if k.endswith("tokens")})
-        if r.get("is_error"):
-            log("claude: error", str(r.get("result"))[:300])
-            self.budget.refused_until = time.time() + 1800  # the plan's own limit, or signed out
-            return None
-        if keep and not session and r.get("session_id"):
-            self.memory.session = {"id": r["session_id"], "since": time.time(), "rules": self.rules, "cost": total}
-        try:
-            a = r.get("structured_output") or json.loads(r["result"])
-            return {**{k: [str(x) for x in a[k]] for k in ("messages", "remember")}, "plan": str(a["plan"])}
-        except (ValueError, TypeError, KeyError):
-            return None
 
-    def run_codex(self, rules, tools, prompt, timeout, cuttable=False, keep=False):
-        """One Codex turn. keep: in her lasting session (or starting it) instead of an ephemeral one."""
-        if ME["engine"] == "claude":
-            return self.run_claude(rules, tools, prompt, timeout, cuttable, keep)
-        token = secrets.token_hex(16)
-        self.tools.turns[token] = set(tools)
-        session = self.memory.session if keep else None
-        told = f"/run/{ME['dir']}/{rules}"
-        write_text(told, rules_text(rules))
-        cmd = ["/usr/bin/env", "-C", WORK, CODEX, "exec", *(["resume"] if session else ["--no-subagents"]), "--strict-config", "--json", "--skip-git-repo-check",
-               "--ignore-rules", "--output-schema", f"{HERE}/reply.schema.json", "-c", f'model_instructions_file="{told}"',
-               *(["-m", ME["model"]] if ME.get("model") else []), "--effort", ME.get("effort", "medium"), *(["-c", f"model_auto_compact_token_limit={COMPACT_AT}"] if keep else ["--ephemeral"]),
-               *([session["id"]] if session else []), "-"]
-        p = subprocess.Popen(as_user(BRAIN, cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-                             cwd="/", env={**env_for(BRAIN), "GAME_TURN": token, "GAME_SOCK": SOCK})
-        with self.cond:
-            self.running = p if cuttable else self.running
-            if cuttable and self.cut:
-                end(p)  # someone spoke while this turn was being prepared
-        try:
-            stdout, stderr = p.communicate(prompt, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            end(p)
-            p.communicate()
-            log("codex: timed out")
-            return None
-        finally:
-            del self.tools.turns[token]
-            if cuttable:
-                with self.cond:
-                    self.running = None
-        text = started = None
-        for line in stdout.splitlines():
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            item = ev.get("item") or {}
-            if ev.get("type") == "thread.started":
-                started = ev.get("thread_id")
-                if keep and not session and started:
-                    self.memory.session = {"id": started, "since": time.time(), "rules": self.rules}
-                    log("session: new", started)
-            if ev.get("type") == "item.completed" and item.get("type") == "agent_message":
-                text = item.get("text")
-            elif ev.get("type") == "turn.completed":
-                log("codex:", rules, ev.get("usage"))
-            elif ev.get("type") in ("turn.failed", "error"):
-                log("codex:", line[:300])
-        if p.returncode:
-            if p.returncode == -9:
-                log("codex: interrupted by the chat")
-                return None
-            log("codex: exit", p.returncode, stderr[-300:])
-            if session and not started:
-                log("session: could not be resumed")
-                self.memory.session = None
-        try:
-            answer = json.loads(text)
-            return {**{k: [str(x) for x in answer[k]] for k in ("messages", "remember")}, "plan": str(answer["plan"])}
-        except (ValueError, TypeError, KeyError):
-            return None
+    def started(self, turn, p):
+        """The model is working: from here a chat line can end it."""
+        if turn.cuttable:
+            with self.cond:
+                self.running = p
+                if self.cut:
+                    end(p)  # someone spoke while this turn was being prepared
 
     def run(self):
         threading.Thread(target=self.worker, daemon=True).start()
         threading.Thread(target=self.body.presence, daemon=True).start()
         threading.Thread(target=self.body.neighbors, daemon=True).start()
         log(f"{PLAYER}: listening")
-        self.follow_log()
+        self.follow()
 
 
 if __name__ == "__main__":
-    sys.exit(Player().run())
+    try:
+        sys.exit(login() if LOGIN else Player().run())
+    except KeyboardInterrupt:
+        sys.exit(0)

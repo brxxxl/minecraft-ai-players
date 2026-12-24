@@ -1,0 +1,14 @@
+name: AIPlayers
+version: '0.1.0'
+main: aiplayers.AIPlayers
+api-version: '1.20'
+description: One door for AI players. A connector outside brings any model into the game as a survival player.
+softdepend: [AuthMe]
+commands:
+  aiplayers:
+    description: Status of the door, a new token, or reload
+    usage: /aiplayers [status|token|reload]
+    permission: aiplayers.admin
+permissions:
+  aiplayers.admin:
+    default: op

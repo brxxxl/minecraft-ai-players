@@ -562,6 +562,12 @@ function mineWay(p) {
   way.push({ p: new Vec3(mine.pit.x, mine.pit.y, mine.pit.z), end: true });
   return way.filter((w, i) => !i || !w.p.equals(way[i - 1].p));
 }
+// What she stepped on down there is part of the stairs: it is not taken back like dirt left lying above.
+function keepSteps() {
+  const here = `${plain(bot.game.dimension)}:`;
+  const left_ = mine.scaffold.filter((s) => { if (!s.startsWith(here)) return true; const p = new Vec3(...s.slice(here.length).split(',').map(Number)); return !(bot.blockAt(p) && below(p)); });
+  if (left_.length < mine.scaffold.length) { mine.scaffold = left_; save(); }
+}
 // Up or down the mine to p by those legs: each on foot, and digging only where one is blocked. True when she got there.
 async function alongMine(p, me) {
   const to = new Vec3(p.x, p.y, p.z);
@@ -573,24 +579,53 @@ async function alongMine(p, me) {
   while (up.length && down.length && up[up.length - 1].p.equals(down[down.length - 1].p)) { joint = up.pop(); down.pop(); }
   const way = [...up, ...(joint ? [joint] : []), ...down.reverse(), { p: to, end: true }];
   const s = steps_;
-  const [dig_, blocks] = [s.canDig, s.scafoldingBlocks];
+  const [dig_, blocks, price] = [s.canDig, s.scafoldingBlocks, s.digCost];
   const think = bot.pathfinder.thinkTimeout;
+  // Only when the way is whole: half a way ends in the cave next door, among what lives there.
+  const whole = async (goal, ms) => {
+    for (const { result } of bot.pathfinder.getPathFromTo(s, bot.entity.position, goal, { timeout: ms })) {
+      if (result.status !== 'partial') return result.status === 'success';
+      await sleep(5);
+      check(me);
+    }
+    return false;
+  };
   const hop = async (w, foot) => {
     s.canDig = foot ? false : dig_;
     s.scafoldingBlocks = foot ? [] : blocks;
+    s.digCost = foot ? price : 0.1;  // one block out of the way, not a long way round it
     bot.pathfinder.thinkTimeout = foot ? 4000 : 10000;
-    await walk(new goals.GoalNear(w.p.x, w.p.y, w.p.z, w.end ? 2 : 3), (foot ? 25000 : 40000) + at().distanceTo(w.p) * (foot ? 300 : 2000)).catch(() => check(me));
-    return at().distanceTo(w.p) < 5;
+    const goal = new goals.GoalNear(w.p.x, w.p.y, w.p.z, w.end ? 2 : 3);
+    if (await whole(goal, foot ? 4000 : 10000)) await walk(goal, (foot ? 25000 : 40000) + at().distanceTo(w.p) * (foot ? 300 : 2000)).catch(() => check(me));
+    const there = at().distanceTo(w.p) < 5;
+    keepSteps();
+    if (process.env.DEBUG) send({ event: 'hop', to: key(w.p), end: w.end, foot, there, at: key(at()) });
+    return there;
+  };
+  // Where the stairs are blocked, the next few steps of them, straight ahead.
+  const ahead = (from, w) => {
+    const d = w.p.minus(from);
+    const long = d.norm();
+    if (long < 7) return null;
+    const t = clamp(bot.entity.position.minus(from).dot(d) / d.dot(d), 0, 1, 0);
+    return t * long + 5 < long ? { p: from.plus(d.scaled(t + 5 / long)).rounded(), end: false } : null;
   };
   let missed = 0;
+  let last = at();
   try {
     for (const w of way) {
       check(me);
+      if (bot.health <= 7 && mine.homes.casa) throw new Error('vida baixa na mina');
+      const from = last;
+      if (w.end) last = w.p;
       if (await hop(w, true)) { missed = 0; continue; }
-      if (!w.end || await hop(w, false)) continue;
+      if (!w.end) continue;
+      const next = ahead(from, w);
+      if (next && await hop(next, false) && await hop(w, true)) { missed = 0; continue; }
+      if (await hop(w, false)) { missed = 0; continue; }
       if (++missed > 2) break;
     }
-  } finally { s.canDig = dig_; s.scafoldingBlocks = blocks; if (bot) bot.pathfinder.thinkTimeout = think; }
+  } finally { s.canDig = dig_; s.scafoldingBlocks = blocks; s.digCost = price; if (bot) bot.pathfinder.thinkTimeout = think; }
   return at().distanceTo(to) < 5;
 }
 // Up the same stairs she came down by, and by /home when there is no way.
@@ -598,13 +633,15 @@ async function outOfMine(me) {
   if (!below()) return true;
   const m = mine.pit;
   me.progress = 'saindo pela entrada da mina';
-  const think = bot.pathfinder.thinkTimeout;
   const go = (p, r, ms) => walk(new goals.GoalNear(p.x, p.y, p.z, r), ms).catch(() => check(me));
-  await alongMine(m, me);
-  try {
-    bot.pathfinder.thinkTimeout = 12000;
-    if (below()) await go(m, 1, 60000);
-  } finally { if (bot) bot.pathfinder.thinkTimeout = think; }
+  const mouth = new Vec3(m.x, m.y, m.z);
+  for (let i = 0, was = Infinity; i < 4 && below(); i++) {  // a fight or a fall breaks it off: again from where she is, while it brings her nearer
+    const away = bot.entity.position.distanceTo(mouth);
+    if (away > was - 8) break;
+    was = away;
+    await alongMine(m, me).catch(() => check(me));
+    if (bot.health <= 7) break;
+  }
   if (below() && mine.homes.casa) await ops.home({ action: 'go', name: 'casa' }, me, true).catch(() => check(me));
   if (!below()) return true;
   if (mine.homes.casa) return false;
@@ -3738,7 +3775,13 @@ async function fetchGraves(me) {
       const deep = p.y < here.y - 12;
       const outside = !inNether() && (!mine.homes.casa || Math.abs(here.y - mine.homes.casa.y) < 8);  // never half way down
       if (outside && p.distanceTo(here) > 12 && count('dirt') + count('cobblestone') < 24) { await bring({ dirt: 32 }, me).catch(() => check(me)); if (count('dirt') + count('cobblestone') < 24) await ops.collect({ block: 'dirt', count: 32 }, me).catch(() => check(me)); }
-      if (deep && outside) {  // she fell there: not by the same way
+      if (deep && outside && !(bestOf('chestplate') && bestOf('shield'))) await ops.gear({}, me).catch(() => check(me));  // down there with nothing on, the same thing kills her again
+      const m = mine.pit;
+      if (deep && outside && m && m.dimension === g.dimension && p.y < m.y - 6 && Math.hypot(m.x - here.x, m.z - here.z) < 160 && mineWay(p)[0].p.distanceTo(p) < 40) {  // by the mine: down its stairs, not by a new hole
+        await travel(m.x, m.y, m.z, me);
+        await alongMine(p, me);
+      }
+      if (deep && outside && p.distanceTo(bot.entity.position) > 10) {  // she fell there: not by the same way
         if (Math.hypot(p.x - here.x, p.z - here.z) > 24) await travel(p.x, null, p.z, me).catch(() => check(me));
         for (let i = 0; i < 40 && !bot.blockAt(p); i++) { check(me); await sleep(250); }  // just back from the dead, the ground is not there yet
         const shaft = shaftOver(p);
@@ -3755,7 +3798,8 @@ async function fetchGraves(me) {
     } catch (e) {
       check(me);
       later.push(`${key(p)}: ${e.message}`);
-      if (/não saí do lugar|travei|no path|timeout|decide path/i.test(e.message) && mine.homes.casa) await ops.home({ action: 'go', name: 'casa' }, me).catch(() => check(me));
+      if (/vida baixa/.test(e.message)) await ops.home({ action: 'go', name: 'casa' }, me, true).catch(() => check(me));
+      else if (/não saí do lugar|travei|no path|timeout|decide path/i.test(e.message) && mine.homes.casa) await ops.home({ action: 'go', name: 'casa' }, me).catch(() => check(me));
     } finally { sinking = ''; }
     if (bot.inventory.emptySlotCount() < 3) { for (const x of mine.graves) x.next = Math.max(x.next, Date.now() + 5 * 60000); later.push('inventário cheio: guarde as coisas (store), que eu volto a buscar as outras em 5 minutos'); break; }
   }
@@ -4166,7 +4210,7 @@ async function intoMine(me) {
   if (!m?.bottom || m.dimension !== plain(bot.game.dimension) || Math.hypot(m.x - bot.entity.position.x, m.z - bot.entity.position.z) > 160) return false;
   if (bot.entity.position.y > m.y - 5) {
     await travel(m.x, m.y, m.z, me);
-    if (!(await alongMine(m.bottom, me))) await bigDrops(() => walk(new goals.GoalNear(m.bottom.x, m.bottom.y, m.bottom.z, 1), 90000)).catch(() => check(me));
+    if (!(await alongMine(m.bottom, me).catch(() => check(me)))) await bigDrops(() => walk(new goals.GoalNear(m.bottom.x, m.bottom.y, m.bottom.z, 1), 90000)).catch(() => check(me));
   }
   return bot.entity.position.y < m.y - 4;
 }
@@ -4207,7 +4251,7 @@ async function mineTrip(args, me) {
     m.path = [...m.path, { what, from: key(from), to: key(at()), day: bot.time.day, ...(r.ores && Object.keys(r.ores).length ? { ores: r.ores } : {}) }].slice(-200);
     save();
   };
-  const goTo = async (p) => { if (at().y < m.y + 1 && p.y < m.y - 3 && at().distanceTo(p) > 20) await alongMine(p, me); if (at().y < m.y + 1 && at().distanceTo(p) > 6 && await onFoot(p, 0, 30000, me)) return true; await walk(new goals.GoalNear(p.x, p.y, p.z, 0), 45000).catch(() => check(me)); return at().distanceTo(p) < 1.6; };
+  const goTo = async (p) => { if (at().y < m.y + 1 && p.y < m.y - 3 && at().distanceTo(p) > 20) await alongMine(p, me).catch(async (e) => { check(me); await ops.home({ action: 'go', name: 'casa' }, me, true); throw e; }); if (at().y < m.y + 1 && at().distanceTo(p) > 6 && await onFoot(p, 0, 30000, me)) return true; await walk(new goals.GoalNear(p.x, p.y, p.z, 0), 45000).catch(() => check(me)); return at().distanceTo(p) < 1.6; };
   me.progress = 'indo para a mina';
   const mouth = new Vec3(m.x, m.y, m.z);
   if (at().y > m.y - 4) {

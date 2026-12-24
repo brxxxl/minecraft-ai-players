@@ -1,0 +1,1 @@
+{"type":"object","properties":{"messages":{"type":"array","items":{"type":"string"}},"remember":{"type":"array","items":{"type":"string"}},"plan":{"type":"string"}},"required":["messages","remember","plan"],"additionalProperties":false}

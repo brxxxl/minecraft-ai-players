@@ -1,0 +1,11 @@
+# yours, never in the repository
+config.json
+*.pw
+.env*
+auth.json
+.credentials.json
+server.properties
+recipes.json
+node_modules/
+__pycache__/
+*.log

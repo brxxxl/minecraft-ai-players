@@ -1,0 +1,57 @@
+# The model of an AI player: text and its own game tools only. No shell, files, web, plugins or memories.
+include_environment_context = false
+include_permissions_instructions = false
+approval_policy = "never"
+sandbox_mode = "read-only"
+web_search = "disabled"
+check_for_update_on_startup = false
+
+[history]
+persistence = "none"
+
+[memories]
+generate_memories = false
+use_memories = false
+
+[agents]
+enabled = false
+
+[features]
+shell_tool = false
+unified_exec = false
+unified_exec_tty = false
+apps = false
+plugins = false
+remote_plugin = false
+browser_use = false
+browser_use_external = false
+browser_use_full_cdp_access = false
+computer_use = false
+image_generation = false
+view_image = false
+hooks = false
+goals = false
+memories = false
+skill_mcp_dependency_install = false
+tool_suggest = false
+sleep_tool = false
+code_mode_host = false
+in_app_browser = false
+in_app_local_automation = false
+daemon_auto_start = false
+daemon_updates = false
+
+[mcp_servers.game]
+command = "/usr/bin/python3"
+args = ["-I", "/opt/ai-players/mcp_game.py"]
+env_vars = ["GAME_TURN", "GAME_SOCK"]
+default_tools_approval_mode = "approve"
+required = true
+startup_timeout_sec = 15
+tool_timeout_sec = 120
+
+[skills]
+include_instructions = false
+
+[skills.bundled]
+enabled = false

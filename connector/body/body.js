@@ -387,6 +387,21 @@ function check(me) {
   if (!ready) throw new Error('fora do jogo');
 }
 
+// Now and then her client and the server stop agreeing, after a death above all: no step is taken anywhere, and only
+// joining again cures it. So many walks in a row that did not leave the spot, and she does; not twice for one spot, that may be walled in.
+let wedges = [];
+let rejoined = null;
+function noStep() {
+  const p = bot.entity.position.clone();
+  const near = (q) => q.distanceTo(p) < 1.5;
+  wedges = [...wedges.filter((w) => near(w.p) && Date.now() - w.t < 10 * 60000), { p, t: Date.now() }];
+  if (wedges.length < 6 || (rejoined && near(rejoined.p) && Date.now() - rejoined.t < 30 * 60000)) return;
+  wedges = [];
+  rejoined = { p, t: Date.now() };
+  send({ event: 'stuck', at: key(short(p)), health: bot.health, vehicle: !!bot.vehicle, sleeping: !!bot.isSleeping, physics: bot.physicsEnabled, ground: bot.entity.onGround, keys: Object.keys(bot.controlState).filter((k) => bot.getControlState(k)), window: bot.currentWindow?.type || null });
+  bot.quit();
+}
+
 // goto that gives up: the library can wait forever, on a path that never ends or wedged against the side of a hole.
 async function walk(goal, ms = 60000, again = true) {
   const me = bot;
@@ -408,7 +423,7 @@ async function walk(goal, ms = 60000, again = true) {
       try { await me.pathfinder.goto(goal); if (!fight) break; } catch (e) { if ((!dodging && !fight) || bot !== me || i > 12) throw e; }  // a creeper broke it off: the same way again after
     }
   } catch (e) {
-    if (wedged && bot === me) { await center(); if (!again) throw new Error('travei no caminho'); } else throw e;
+    if (wedged && bot === me) { await center(); if (!again) { noStep(); throw new Error('travei no caminho'); } } else throw e;
   } finally { clearTimeout(timer); clearInterval(watch); }
   if (wedged && again) await walk(goal, ms, false);  // from the middle of the block it mostly goes
 }
@@ -632,6 +647,11 @@ async function alongMine(p, me) {
 async function outOfMine(me) {
   if (!below()) return true;
   const m = mine.pit;
+  const [began, limit] = [Date.now(), me.limit];
+  me.limit = Math.max(limit, began - me.started + 10 * 60000);  // the way out does not eat the time of what she goes to do
+  try { return await leaveMine(m, me); } finally { me.limit = limit + Date.now() - began; }
+}
+async function leaveMine(m, me) {
   me.progress = 'saindo pela entrada da mina';
   const go = (p, r, ms) => walk(new goals.GoalNear(p.x, p.y, p.z, r), ms).catch(() => check(me));
   const mouth = new Vec3(m.x, m.y, m.z);
@@ -5656,6 +5676,7 @@ const ops = {
   async climb_out(_, script) {
     return run('sair do buraco', async (me) => {
       if (below()) { if (!(await outOfMine(me))) throw new Error('não achei o caminho até a entrada da mina: use home go'); return { out: true, by: 'a entrada da mina', at: short(bot.entity.position) }; }
+      if (!inHole()) throw new Error(buried() ? 'aqui não é a mina nem um buraco que dê para tapar: use home go' : `você já está fora: não está na mina nem em buraco nenhum, vida ${Math.round(bot.health)}. Siga com o que ia fazer`);
       const out = await climbOut(me);
       if (!out) throw new Error('não consegui abrir degraus: tem parede que não é minha, água ou lava encostada');
       return { out: true, at: short(bot.entity.position) };
@@ -6608,6 +6629,7 @@ const ops = {
 };
 
 // ---- stdin ----
+let doing = null;  // the call the running action came from: the same one again goes on with it, it does not start it over
 readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   let m;
   try { m = JSON.parse(line); } catch (e) { return; }
@@ -6620,7 +6642,12 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     if (!Object.hasOwn(ops, m.op)) throw new Error('não existe');
     if (!ready) throw new Error('você não está no jogo agora');
     if (fetching() && !PASSIVE.has(m.op)) throw new Error('você está buscando a sua lápide sozinha, isso vem antes: use wait');
-    out = { ok: true, ...(await ops[m.op](m.args || {})) };
+    const call = `${m.op} ${JSON.stringify(m.args || {})}`;
+    if (doing && doing.job === job && !job.done && !job.cancelled && doing.call === call) out = { ok: true, running: true, progress: job.progress, note: 'já está fazendo exatamente isso, e continua de onde está: use wait, ou termine a resposta' };
+    else {
+      out = { ok: true, ...(await ops[m.op](m.args || {})) };
+      if (out.running && m.op !== 'wait') doing = { call, job };
+    }
   } catch (e) { out = { ok: false, error: String((e && e.message) || e).slice(0, 300) }; }
   send({ id: m.id, ...out });
 }).on('close', () => process.exit(0));

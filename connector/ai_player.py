@@ -512,6 +512,8 @@ class Body:
                     self.on_hit(clean(str(msg.get("name")), 20))
                 elif msg.get("event") == "slept":
                     log("body: slept", msg["result"])  # on her own, with the others: nothing to tell
+                elif msg.get("event") == "stuck":
+                    log("body: no step taken, joining again", msg)
                 elif msg.get("event") in ("end", "kicked", "error"):
                     self.ready = msg.get("event") == "error" and self.ready
                     log("body:", msg)

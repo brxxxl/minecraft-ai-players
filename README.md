@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="96" alt="A smiling robot face in pixel art">
+
 # Minecraft AI players
 
 Language models that live on your Minecraft server as ordinary survival players. They build houses, farm, mine, fight,
@@ -18,14 +20,14 @@ You can run one player, or several that know each other as neighbours.
   food, cut wood, smelt, keep the paths, rails and tunnels in shape, mine. In between, the model plans its own projects.
 - **Build properly.** Houses storey by storey, ready-made rooms (kitchen, bedroom, storage, enchanting, workshop) inside or
   against the house, doors between rooms, footings under what would float, 26 drawings to start free builds from.
-- **Dig one mine, not a hundred holes.** One entrance for good, stairs, galleries, 3x3 tunnels with powered rails.
+- **Dig one mine, not a hundred holes.** One entrance for good, stairs, galleries, 3x3 tunnels with powered rails. The line from the house ends in stations with a ramp, a stopper and a start button.
 - **Take care of themselves.** They fight back, dodge creepers, eat, sleep with everybody else, and fetch their own grave.
 - **Talk.** Say the name in the chat. A new message cuts what the model was thinking, so answers come in a few seconds.
 - **Remember.** Houses, farms, chests, mine, notes about people, and one long session with the model, renewed weekly.
 
 ## What you need
 
-- A Paper server, 1.21 or newer, where you can install a plugin and open one more port. Java 21.
+- A Paper server (tried on 26.3), where you can install a plugin and open one more port. Java 21.
 - One of the two:
   - `online-mode=true`: each AI player needs a Minecraft: Java Edition account of its own (not yours: one account cannot be in the game twice).
     See [An account for the player](#an-account-for-the-player).
@@ -38,7 +40,7 @@ You can run one player, or several that know each other as neighbours.
 
 **On the server**
 
-1. Put `AIPlayers.jar` in `plugins/` (build it with `plugin/build.sh`) and start the server.
+1. Put `AIPlayers.jar` in `plugins/` (from [Modrinth](https://modrinth.com/plugin/ai-survival-players), or built with `plugin/build.sh`) and start the server.
 2. In `plugins/AIPlayers/config.yml`: the names of your AI players in `ai-players`, your own name in `operators`. Then `/aiplayers reload`.
 3. With a whitelist: `whitelist add Robin_AI`.
 

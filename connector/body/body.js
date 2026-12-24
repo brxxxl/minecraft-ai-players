@@ -2004,6 +2004,11 @@ async function railWork({ action, x, z }, me) {
       for (const q of [p, ...SIDEWAYS.map((d) => p.plus(d))]) { const b = bot.blockAt(q); if (isRailBlock(b) || (b?.name === 'redstone_torch' && owns(b))) { me.progress = `tirando o trilho: ${out}`; await dig(b).then(() => out++, () => check(me)); } }
       if (out % 8 === 0) await pickUp(5, me);
     }
+    for (const s of mine.rail.stations || []) if (s?.rail) {
+      const e = new Vec3(...s.stand);
+      if (e.distanceTo(bot.entity.position) > 16) await travel(e.x, null, e.z, me).catch(() => check(me));
+      for (const [x, y, z] of [...s.blocks].reverse()) { const b = bot.blockAt(new Vec3(x, y, z)); if (owns(b)) await dig(b).then(() => out++, () => check(me)); }
+    }
     await pickUp(12, me);
     const left = mine.rail.cells.filter((c) => isRailBlock(bot.blockAt(new Vec3(...c)))).length;
     if (!left) { mine.rail = null; save(); }
@@ -2035,18 +2040,132 @@ async function railWork({ action, x, z }, me) {
   }
   return layTrack(t, me);
 }
+// ---- a station at each end of the line: a low ramp up to a rail that brakes the cart against a stopper, a button on the stopper
+// that sends it off again, a platform with a step to get on from, and a lamp ----
+const colOf = (p) => `${p.x},${p.z}`;
+const endRail = (t, p) => (t.stations || []).some((s) => s && s.rail && s.rail.join() === key(p));
+const STATION = { solid: (b) => solid(b) && fullCube(b), slab: (b) => /_slab$/.test(b.name) || fullCube(b), post: (b) => /_(wall|fence)$/.test(b.name), lamp: (b) => /(lantern|torch)$/.test(b.name), button: (b) => /_button$/.test(b.name) };
+function planStation(t, last) {
+  const line = (last ? [...t.cells].reverse() : [...t.cells]).map((c) => new Vec3(...c));
+  const h = readHouse();
+  const walked = new Set([...(mine.path?.tiles || []), ...(mine.path?.lamps || [])].map(([x, , z]) => `${x},${z}`));
+  const m = mine.pit;
+  const onMouth = (p) => {
+    if (!m) return false;
+    const [wx, wz] = LINE[m.way];
+    const [f, a] = [(p.x - m.x) * wx + (p.z - m.z) * wz, Math.abs((p.x - m.x) * wz + (p.z - m.z) * wx)];
+    return f > -2 && f < 8 && a < 2;
+  };
+  for (let i = 0; i < 9 && i + 12 < line.length; i++) {
+    const [e, n1, n2] = [line[i], line[i + 1], line[i + 2]];
+    const a = n1.minus(e);
+    if (a.y || !n2.minus(n1).equals(a)) continue;
+    const cut = new Set(line.slice(0, i).map(colOf));
+    const track = new Set(line.slice(i).map(colOf));
+    const clear = (p) => { const b = bot.blockAt(p); return !!b && (empty(b) || isRailBlock(b) || b.name === 'redstone_torch' || (cut.has(colOf(p)) && owns(b)) || (owns(b) && /_button$|_wall$|torch$/.test(b.name))); };
+    const room = (p) => !track.has(colOf(p)) && !walked.has(colOf(p)) && !footprint(p, 0, h) && !onMouth(p) && clear(p.offset(0, 1, 0)) && clear(p.offset(0, 2, 0))
+      && (clear(p) || fullCube(bot.blockAt(p))) && (solid(bot.blockAt(p.offset(0, -1, 0))) || solid(bot.blockAt(p.offset(0, -2, 0))));
+    const back = e.minus(a);
+    if (!room(back) || !clear(e.offset(0, 1, 0)) || !clear(e.offset(0, 2, 0)) || !clear(n1.offset(0, 1, 0)) || !clear(n1.offset(0, 2, 0))) continue;
+    for (const s of [new Vec3(a.z, 0, a.x), new Vec3(-a.z, 0, -a.x)]) {
+      const by = (k) => e.plus(a.scaled(k)).plus(s);
+      if (![-1, 0, 1, 2].every((k) => room(by(k)))) continue;
+      const blocks = [];
+      const put = (p, kind) => { if (kind === 'solid' || kind === 'slab') { const g = p.offset(0, -1, 0); if (!solid(bot.blockAt(g))) blocks.push([g.x, g.y, g.z, 'solid']); } blocks.push([p.x, p.y, p.z, kind]); };
+      put(back, 'solid'); put(e, 'solid'); put(by(-1), 'solid'); put(by(0), 'solid'); put(by(1), 'solid'); put(by(2), 'slab');
+      blocks.push([back.x, back.y + 1, back.z, 'solid'], [by(-1).x, by(-1).y + 1, by(-1).z, 'post'], [by(-1).x, by(-1).y + 2, by(-1).z, 'lamp'], [back.x, back.y + 2, back.z, 'button']);
+      const stand_ = by(0);
+      return { rail: [e.x, e.y + 1, e.z], ramp: [n1.x, n1.y, n1.z], stand: [stand_.x, stand_.y + 1, stand_.z], button: [back.x, back.y + 2, back.z], blocks, spare: line.slice(0, i).map((c) => [c.x, c.y, c.z]) };
+    }
+  }
+  return null;
+}
+const stationWear = (s) => s.blocks.filter(([x, y, z, kind]) => { const b = bot.blockAt(new Vec3(x, y, z)); return b && !STATION[kind](b); });
+async function buildStation(t, s, me) {
+  const V = (c) => new Vec3(...c);
+  const at = V(s.stand);
+  if (at.distanceTo(bot.entity.position) > 16) await travel(at.x, null, at.z, me);
+  me.progress = 'montando a estação do trilho';
+  for (const c of s.spare || []) { const b = bot.blockAt(V(c)); if (isRailBlock(b) || (b && owns(b) && !empty(b))) await dig(b).catch(() => check(me)); }
+  s.spare = [];
+  const low = bot.blockAt(V(s.rail).offset(0, -1, 0));
+  if (isRailBlock(low)) await dig(low).catch(() => check(me));
+  const stock = (n) => count(n) + inChests(n, 64);
+  const lack = stationWear(s);
+  const need = (kind) => lack.filter((b) => b[3] === kind).length;
+  const rock = ['stone_bricks', 'cobblestone', 'cobbled_deepslate', 'oak_planks', 'spruce_planks'].find((n) => stock(n) >= need('solid') + 8) || 'cobblestone';
+  const slab = `${rock.replace(/bricks$/, 'brick').replace(/_planks$/, '')}_slab`;
+  const post = /planks$/.test(rock) ? `${rock.replace('_planks', '')}_fence` : `${rock.replace(/bricks$/, 'brick')}_wall`;
+  const lamp = stock('lantern') ? 'lantern' : 'torch';
+  const make = async (names, n) => { for (const name of names) { if (count(name) >= n) return name; if (stock(name)) await bring({ [name]: n }, me).catch(() => check(me)); if (count(name) >= n) return name; await ops.craft({ item: name, count: n }, me).catch(() => check(me)); if (count(name) >= n) return name; } return null; };
+  const missing = [];
+  if (lack.length) await bring({ [rock]: need('solid') + (need('slab') + need('post') ? 9 : 0) }, me).catch(() => check(me));
+  const names = { solid: rock };
+  if (need('slab')) names.slab = await make([slab, 'cobblestone_slab', 'oak_slab'], 1);
+  if (need('post')) names.post = await make([post, 'cobblestone_wall', 'oak_fence'], 1);
+  if (need('lamp')) names.lamp = await make([lamp, 'torch'], 1);
+  if (need('button')) names.button = await make(['stone_button', 'oak_button', 'spruce_button', 'birch_button'], 1);
+  for (const [x, y, z, kind] of lack) {
+    check(me);
+    const p = new Vec3(x, y, z);
+    if (!names[kind] || !count(names[kind])) { if (!missing.includes(names[kind] || kind)) missing.push(names[kind] || kind); continue; }
+    try { const b = bot.blockAt(p); if (!empty(b)) await dig(b); await place(names[kind], p, 'down'); } catch (e) { check(me); missing.push(`${kind}: ${e.message}`); }
+  }
+  // The rail at the top, powered only while the button is down; then the ramp again, so that it leans on it.
+  const top = V(s.rail);
+  if (bot.blockAt(top)?.name !== 'powered_rail') {
+    const gold = await make(stock('powered_rail') || (inStock(/^gold_ingot$/) >= 6 && inStock(/^redstone$/) >= 1) ? ['powered_rail'] : [], 1);
+    const kind = gold || await make(['rail'], 1);
+    if (!gold) missing.push('powered_rail (6 gold_ingot, 1 redstone, 1 stick): sem ele o botão não empurra o carrinho');
+    if (kind && !(isRailBlock(bot.blockAt(top)) && kind === 'rail')) { if (isRailBlock(bot.blockAt(top))) await dig(bot.blockAt(top)); await place(kind, top, 'down').catch((e) => { check(me); missing.push(e.message); }); }
+  }
+  const ramp = V(s.ramp);
+  const leans = () => /^ascending/.test(String(bot.blockAt(ramp)?.getProperties?.().shape || ''));
+  await sleep(200);
+  if (!leans()) { const b = bot.blockAt(ramp); if (isRailBlock(b)) await dig(b).catch(() => check(me)); await pickUp(4, me); await make(['rail'], 1); await place('rail', ramp, 'down').catch((e) => { check(me); missing.push(e.message); }); await sleep(200); }
+  await pickUp(5, me);
+  return { done: !stationWear(s).length && isRailBlock(bot.blockAt(top)) && leans(), missing };
+}
+// Both of them, planned once: the line is cut back to where one fits, off the house, the path and the mouth of the mine.
+async function stations(t, me) {
+  t.stations = t.stations || [null, null];
+  const out = {};
+  for (const last of [false, true]) {
+    const name = last ? 'chegada' : 'saída';
+    let s = t.stations[last ? 1 : 0];
+    if (!s) {
+      const e = t.cells[last ? t.cells.length - 1 : 0];
+      if (new Vec3(...e).distanceTo(bot.entity.position) > 16) await travel(e[0], null, e[2], me);
+      s = planStation(t, last);
+      if (!s) { out[name] = 'não achei espaço livre para a estação nesta ponta'; t.stations[last ? 1 : 0] = { blocks: [] }; save(); continue; }
+      const n = s.spare.length;
+      t.cells = last ? t.cells.slice(0, t.cells.length - n) : t.cells.slice(n);
+      t.cells[last ? t.cells.length - 1 : 0] = s.rail;
+      t.stations[last ? 1 : 0] = s;
+      save();
+    }
+    if (!s.rail) continue;
+    const r = await buildStation(t, s, me);
+    save();
+    out[name] = r.done && !r.missing.length ? 'pronta' : `${r.done ? 'pronta' : 'falta terminar'}: falta ${r.missing.slice(0, 4).join('; ') || 'conferir'}`;
+  }
+  return out;
+}
+
 // The rails of a line: one powered in every `gap`, each with its redstone torch, as far as she has the gold and the redstone.
 const torchBy = (p) => SIDEWAYS.some((d) => bot.blockAt(p.plus(d))?.name === 'redstone_torch');
 async function layTrack(t, me) {
   const gap = t.gap || 20;
+  const atEnds = t === mine.rail ? await stations(t, me) : null;
   const cells = t.cells.map((c) => new Vec3(...c));
   const todo = () => cells.filter((p) => { const b = bot.blockAt(p); return b && !isRailBlock(b); });
   const flat = (i) => i > 1 && i < cells.length - 2 && [-1, 1].every((k) => cells[i + k].y === cells[i].y) && (cells[i - 1].x === cells[i + 1].x || cells[i - 1].z === cells[i + 1].z);
   // One in twenty pushes the cart, where she has the gold for it.
   const boost = [];
   for (let i = t.gap ? 2 : 4; i < cells.length - (t.gap ? 2 : 3); i++) if (flat(i) && (!boost.length || i - boost[boost.length - 1] >= gap)) boost.push(i);
+  if (atEnds) for (const i of [cells.length - 4, 3]) if (flat(i) && !boost.some((k) => Math.abs(k - i) < 5)) boost.push(i);  // a push up the ramp, and one after it
   const lacks = boost.filter((i) => { const b = bot.blockAt(cells[i]); return b ? b.name !== 'powered_rail' : !t.done; });
-  const unlit = cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail' && !torchBy(p));
+  const unlit = cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail' && !torchBy(p) && !endRail(t, p));
   const torches = lacks.length + unlit.length;
   if (torches) await bring({ powered_rail: lacks.length, redstone_torch: torches }, me);
   if (count('powered_rail') < lacks.length && inStock(/^gold_ingot$/) >= 6 && inStock(/^redstone$/) >= 1) { await bring({ gold_ingot: 6 * Math.ceil((lacks.length - count('powered_rail')) / 6), redstone: 1 + torches, stick: 1 + torches }, me); await ops.craft({ item: 'powered_rail', count: lacks.length - count('powered_rail') }, me).catch(() => check(me)); }
@@ -2060,6 +2179,7 @@ async function layTrack(t, me) {
   const problems = [];
   for (let pass = 0; pass < 2; pass++) for (const [i, p] of cells.entries()) {
     check(me);
+    if (endRail(t, p)) continue;
     if (night() && !t.deep) return { laid, unfinished: 'anoiteceu: chame de novo de manhã' };
     me.progress = `trilho: ${i + 1}/${cells.length}`;
     if (!bot.blockAt(p)) await travel(p.x, p.y, p.z, me).catch(() => check(me));
@@ -2078,7 +2198,7 @@ async function layTrack(t, me) {
   const left_ = cells.filter((p) => bot.blockAt(p) && !isRailBlock(bot.blockAt(p))).length;
   t.done = !left_;
   save();
-  return { finished: !left_, ...(t.to ? { to: t.to } : {}), length: cells.length, laid, powered_rails: cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail').length, ...(cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail').length < boost.length ? { for_more_speed: `${boost.length} powered_rail: 6 gold_ingot, 1 redstone e 1 stick fazem 6; e um redstone_torch para cada` } : {}), ...(left_ ? { missing_rails: left_, note: 'trilho: 6 copper_ingot e 1 stick fazem 16. Junte mais cobre e chame de novo' } : { note: 'para andar nele: rail andar, com um minecart (5 iron_ingot)' }), ...(problems.length ? { problems } : {}) };
+  return { finished: !left_, ...(t.to ? { to: t.to } : {}), ...(atEnds && Object.keys(atEnds).length ? { stations: atEnds } : {}), length: cells.length, laid, powered_rails: cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail').length, ...(cells.filter((p) => bot.blockAt(p)?.name === 'powered_rail').length < boost.length ? { for_more_speed: `${boost.length} powered_rail: 6 gold_ingot, 1 redstone e 1 stick fazem 6; e um redstone_torch para cada` } : {}), ...(left_ ? { missing_rails: left_, note: 'trilho: 6 copper_ingot e 1 stick fazem 16. Junte mais cobre e chame de novo' } : { note: 'para andar nele: rail andar, com um minecart (5 iron_ingot)' }), ...(problems.length ? { problems } : {}) };
 }
 
 // ---- a tunnel three wide and three high with a line down the middle: from inside her mine, or through a hill she stands in front of ----
@@ -2161,7 +2281,7 @@ function lineWear(t, from = 0, to = 1e9) {
     if (i < from || i >= to) return;
     const b = bot.blockAt(c);
     if (!b) { w.far++; return; }
-    if (!isRailBlock(b)) w.rails++; else if (b.name === 'powered_rail' && !torchBy(c)) w.unlit++;
+    if (!isRailBlock(b)) w.rails++; else if (b.name === 'powered_rail' && !torchBy(c) && !endRail(t, c)) w.unlit++;
     if (!t.deep) return;
     for (const a of [-1, 0, 1]) for (const d of [-1, 0, 1]) {
       const p = c.offset(a, 0, d);
@@ -2176,6 +2296,7 @@ function lineWear(t, from = 0, to = 1e9) {
   return w;
 }
 async function mendLine(t, me) {
+  if (t === mine.rail && !t.stations) { const r = await layTrack(t, me); return `estações: ${Object.values(r.stations || {}).join(', ')}`; }
   const cells = (t.deep ? t.cells.slice(0, t.dug) : t.cells).map((c) => new Vec3(...c));
   const LEG = 24;
   const off = (w) => w.rails + w.unlit + w.fill.length + w.holes.length + w.lamps.length;
@@ -2186,7 +2307,7 @@ async function mendLine(t, me) {
   for (let i = 0; i < cells.length; i += LEG) {
     check(me);
     let w = lineWear(t, i, i + LEG);
-    if (!w.far && !off(w)) continue;
+    if (!w.far && !off(w) && !(t === mine.rail && t.stations?.some((k) => k?.blocks && stationWear(k).length))) continue;
     const mid = cells[Math.min(i + (LEG >> 1), cells.length - 1)];
     me.progress = `${t.deep ? 'túnel' : 'trilho'}: conferindo ${i}/${cells.length}`;
     if (w.lamps.length > count('torch')) await bring({ torch: w.lamps.length }, me);
@@ -2206,6 +2327,7 @@ async function mendLine(t, me) {
     for (const p of w.lamps) if (count('torch') && await place('torch', p).catch(() => { check(me); return false; })) did.torches++;
     wet += w.wet;
     rails = rails || w.rails > 0 || w.unlit > 0;
+    if (t === mine.rail && t.stations?.some((k) => k?.blocks && stationWear(k).length)) rails = true;
     await pickUp(5, me);
   }
   const r = rails ? await layTrack(t, me) : null;
@@ -2225,9 +2347,12 @@ async function rideCart(me) {
   const at = bot.entity.position;
   if (cells[cells.length - 1].distanceTo(at) < cells[0].distanceTo(at)) cells.reverse();
   // She gets on from the end of the line: a cart she bumps into rolls away from her, and so along it.
-  const from = cells[2];
-  await travel(cells[0].x, cells[0].y, cells[0].z, me);
-  await stand(cells[0], me);
+  const depot = (track.stations || []).find((s) => s?.rail && s.rail.join() === key(cells[0]) && /_button$/.test(bot.blockAt(new Vec3(...s.button))?.name || '') && bot.blockAt(cells[0])?.name === 'powered_rail');
+  const goal = !!(track.stations || []).find((s) => s?.rail && s.rail.join() === key(cells[cells.length - 1]));
+  const from = depot ? cells[0] : cells[2];
+  const foot = depot ? new Vec3(...depot.stand) : cells[0];
+  await travel(foot.x, foot.y, foot.z, me);
+  await stand(foot, me);
   if (!isRailBlock(bot.blockAt(from))) throw new Error('falta trilho no começo da linha: rail construir');
   await near(from);
   await bot.equip(itemNamed('minecart'), 'hand');
@@ -2244,13 +2369,14 @@ async function rideCart(me) {
   let last = started;
   try {
     if (!bot.vehicle) throw new Error('não consegui sentar no minecart');
+    if (depot) await bot.activateBlock(bot.blockAt(new Vec3(...depot.button))).catch(() => {});
     bot.physicsEnabled = false;
     for (let k = 0, idle = 0; k < 240 && bot.vehicle && idle < 24; k++) {
       check(me);
       me.progress = 'andando de minecart';
       const here = (bot.vehicle.position || bot.entity.position).clone();
       const i = cells.reduce((b, q, n) => (q.distanceTo(here) < cells[b].distanceTo(here) ? n : b), 0);
-      if (i >= cells.length - 2) break;
+      if (goal ? i >= cells.length - 1 && here.distanceTo(cells[i].offset(0.5, 0, 0.5)) < 0.8 : i >= cells.length - 2) break;
       const to = cells[Math.min(i + 2, cells.length - 1)];
       const yaw = Math.atan2(-(to.x + 0.5 - here.x), -(to.z + 0.5 - here.z));
       await bot.look(yaw, 0, true);

@@ -84,6 +84,7 @@ ROUTINE_AFTER_CHAT = 45  # seconds without chat before her daily routine starts 
 SOLO_AFTER_CHAT = 10  # and after someone talked to her
 SOLO_TALK = 600       # she speaks unasked at most once in this many seconds
 PEER_TALK = (4, 600)  # at most 4 lines from the other one in 10 min: enough to answer, not to chat all day
+CALL_PEER = (2, 600)  # at most 2 lines in 10 min that start a talk with the other one
 PER_PLAYER = (5, 30)  # at most 5 messages from one player in 30 s reach it
 TURN_TIMEOUT = 600
 COMMAND_TIMEOUT = 100  # under the MCP tool timeout (120 s): the command turn runs inside a tool call
@@ -201,7 +202,7 @@ ACT_TOOLS = [
     ("follow", "Segue um jogador à vista até você usar outra ação ou stop.", {"name": STR}, ["name"]),
     ("wait", "Espera a ação em andamento acabar (até 80 s) e devolve o resultado, sem interromper.", {}, []),
     ("stop", "Para tudo o que você está fazendo.", {}, []),
-    ("say", "Fala uma frase no chat na hora, sem esperar o fim da resposta. Use logo que pedirem algo demorado, antes de começar. Uma vez por pedido; não repita em messages o que já disse aqui.", {"text": STR}, ["text"]),
+    ("say", "Fala uma frase no chat na hora, sem esperar o fim da resposta. Use logo que pedirem algo demorado, antes de começar. Uma vez por pedido; não repita em messages o que já disse aqui. Por conta própria, serve só para chamar o outro jogador IA pelo nome.", {"text": STR}, ["text"]),
     ("climb_out", "Sai de um buraco (tapando-o) ou, dentro da mina, volta pela escada até a entrada.", {}, []),
     ("stairs_down", "Cava uma escada para baixo até a altura to_y, para chegar em pedra e minério e poder voltar andando. Para sozinha antes de água, "
      "lava ou caverna, e tira os minérios das paredes.", {"to_y": {"type": "integer"}}, ["to_y"]),
@@ -805,6 +806,7 @@ class Repeats:
 
     def __init__(self):
         self.bad = {}        # (name, arguments) -> times it came to nothing
+        self.looked = 0      # looks and walks since something was done
         self.running = None  # the long action whose end is still to come
 
     @staticmethod
@@ -818,6 +820,14 @@ class Repeats:
         return (r.get("harvested") == 0 and not r.get("replanted") or r.get("changed_something") is False or "already_on" in r
                 or name == "pick_up" and not r.get("picked") or name == "store" and not r.get("stored")
                 or name == "gear" and not (r.get("made") or r.get("put_on") or r.get("from_chest")))
+
+    def idle(self, name):
+        """Walking round the same thing and looking at it, turn after turn, is not doing it."""
+        if name in ("view", "look_around", "go_to"):
+            self.looked += 1
+        if name in ("view", "look_around") and self.looked > 12:
+            return "você já andou e olhou 12 vezes sem fazer nada: ou faça agora com o que já viu, ou largue isto e vá para outra atividade"
+        return None
 
     def refuse(self, name, args):
         k, now = self.key(name, args), time.time()
@@ -833,6 +843,8 @@ class Repeats:
         k = self.key(name, args)
         if result.get("running"):
             self.running = (name, args)
+            if name != "go_to":
+                self.looked = 0
             return True
         if self.NOT_HERS.search(str(result.get("error", ""))):
             return None
@@ -840,6 +852,8 @@ class Repeats:
             self.bad.setdefault(k, []).append(time.time())
             return False
         self.bad = {x: t for x, t in self.bad.items() if x != k and x[0] in self.BY_TIME}
+        if name not in ("go_to", "home", "eat", "equip"):
+            self.looked = 0
         return True
 
     def ended(self, result):
@@ -915,7 +929,7 @@ class Tools:
             log("tools: refused", name)
             return {"ok": False, "error": "você não pode usar isso agora"}
         log("tools:", name, json.dumps(args, ensure_ascii=False)[:300])
-        why = name not in Repeats.FREE and self.repeats.refuse(name, args)
+        why = self.repeats.idle(name) or name not in Repeats.FREE and self.repeats.refuse(name, args)
         if why:
             log("tools: repeated, refused")
             return {"ok": False, "error": why}
@@ -1290,6 +1304,7 @@ class Player:
         self.ordering = False   # the operator's command is being run inside the turn: never cut in the middle
         self.ordered = False    # and it was run in this turn
         self.spoke = 0          # lines said with the say tool in this turn
+        self.called = []        # when this one called the other of its own accord
         self.batch = []
         self.recent = {}
         self.orders = []        # the operator's messages of the running turn
@@ -1325,6 +1340,7 @@ class Player:
             self.recent[name] = times + [now]
             self.pending.append((now, name, clean(msg, 256)))
             self.last_message = now
+            self.tools.repeats.looked = 0
             self.next_solo = now + SOLO_AFTER_CHAT
             self.cut_turn()
             self.cond.notify()
@@ -1343,7 +1359,12 @@ class Player:
         said = split_message(clean(text, 500))[:2]
         with self.cond:
             if not any(n for _, n, _ in self.batch) and not self.unanswered:
-                return {"ok": False, "error": "ninguém falou com você agora: só messages, e só se valer a pena"}
+                if not any(re.search(rf"\b({p['names']})\b", text, re.I) for p in PEERS.values()):
+                    return {"ok": False, "error": "ninguém falou com você agora: por conta própria, só para chamar o outro jogador IA pelo nome"}
+                self.called = [t for t in self.called if time.time() - t < CALL_PEER[1]]
+                if len(self.called) >= CALL_PEER[0]:
+                    return {"ok": False, "error": "você já chamou há pouco: siga com outra coisa e deixe o outro responder"}
+                self.called.append(time.time())
             if self.spoke or not said:
                 return {"ok": False, "error": "você já falou neste pedido: o resto vai em messages, no fim"}
             self.spoke = 1

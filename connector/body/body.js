@@ -545,25 +545,66 @@ async function onFoot(p, r, ms, me) {
   } catch (e) { check(me); } finally { s.canDig = dig_; if (bot) bot.pathfinder.thinkTimeout = think; }
   return bot.entity.position.floored().distanceTo(new Vec3(p.x, p.y, p.z)) < r + 1.6;
 }
-// Up the same stairs she came down by. First on foot alone, then digging through what fell in on the way, and by /home when there is no way.
+// The way through the mine, leg by leg from its own map: straight to the entrance it is a hundred and more blocks up, and the search ends before it finds it.
+function mineWay(p) {
+  const pt = (s) => new Vec3(...s.split(',').map(Number));
+  const legs = (mine.pit.path || []).filter((l) => l.from !== l.to).map((l) => ({ a: pt(l.from), b: pt(l.to) }));
+  const close = (l, q) => { const d = l.b.minus(l.a); const t = clamp(q.minus(l.a).dot(d) / d.dot(d), 0, 1, 0); const c = l.a.plus(d.scaled(t)); return { c, t, away: c.distanceTo(q) }; };
+  const nearest = (q, n) => { let best = null; for (let i = 0; i < n; i++) { const x = close(legs[i], q); if (!best || x.away < best.away - 0.5) best = { ...x, i }; } return best; };
+  const way = [];
+  for (let at = nearest(p, legs.length); at; at = nearest(legs[at.i].a, at.i)) {
+    const l = legs[at.i];
+    const long = l.a.distanceTo(at.c);
+    way.push({ p: at.c.rounded(), end: true });
+    for (let d = 14; d < long - 6; d += 14) way.push({ p: at.c.plus(l.a.minus(at.c).scaled(d / long)).rounded(), end: false });
+    way.push({ p: l.a, end: true });
+  }
+  way.push({ p: new Vec3(mine.pit.x, mine.pit.y, mine.pit.z), end: true });
+  return way.filter((w, i) => !i || !w.p.equals(way[i - 1].p));
+}
+// Up or down the mine to p by those legs: each on foot, and digging only where one is blocked. True when she got there.
+async function alongMine(p, me) {
+  const to = new Vec3(p.x, p.y, p.z);
+  const mouth = new Vec3(mine.pit.x, mine.pit.y, mine.pit.z);
+  const at = () => bot.entity.position.floored();
+  const up = at().distanceTo(mouth) < 6 ? [{ p: mouth, end: true }] : mineWay(at());
+  const down = to.distanceTo(mouth) < 6 ? [{ p: mouth, end: true }] : mineWay(to);
+  let joint = null;
+  while (up.length && down.length && up[up.length - 1].p.equals(down[down.length - 1].p)) { joint = up.pop(); down.pop(); }
+  const way = [...up, ...(joint ? [joint] : []), ...down.reverse(), { p: to, end: true }];
+  const s = steps_;
+  const [dig_, blocks] = [s.canDig, s.scafoldingBlocks];
+  const think = bot.pathfinder.thinkTimeout;
+  const hop = async (w, foot) => {
+    s.canDig = foot ? false : dig_;
+    s.scafoldingBlocks = foot ? [] : blocks;
+    bot.pathfinder.thinkTimeout = foot ? 4000 : 10000;
+    await walk(new goals.GoalNear(w.p.x, w.p.y, w.p.z, w.end ? 2 : 3), (foot ? 25000 : 40000) + at().distanceTo(w.p) * (foot ? 300 : 2000)).catch(() => check(me));
+    return at().distanceTo(w.p) < 5;
+  };
+  let missed = 0;
+  try {
+    for (const w of way) {
+      check(me);
+      if (await hop(w, true)) { missed = 0; continue; }
+      if (!w.end || await hop(w, false)) continue;
+      if (++missed > 2) break;
+    }
+  } finally { s.canDig = dig_; s.scafoldingBlocks = blocks; if (bot) bot.pathfinder.thinkTimeout = think; }
+  return at().distanceTo(to) < 5;
+}
+// Up the same stairs she came down by, and by /home when there is no way.
 async function outOfMine(me) {
   if (!below()) return true;
   const m = mine.pit;
-  const s = steps_;
   me.progress = 'saindo pela entrada da mina';
   const think = bot.pathfinder.thinkTimeout;
   const go = (p, r, ms) => walk(new goals.GoalNear(p.x, p.y, p.z, r), ms).catch(() => check(me));
-  const dig_ = s.canDig;
+  await alongMine(m, me);
   try {
     bot.pathfinder.thinkTimeout = 12000;
-    s.canDig = false;
-    await go(m, 1, 90000);
-    if (below()) {
-      s.canDig = dig_;
-      if (m.bottom && bot.entity.position.distanceTo(new Vec3(m.bottom.x, m.bottom.y, m.bottom.z)) > 6) await go(m.bottom, 2, 60000);
-      await go(m, 1, 90000);
-    }
-  } finally { s.canDig = dig_; if (bot) bot.pathfinder.thinkTimeout = think; }
+    if (below()) await go(m, 1, 60000);
+  } finally { if (bot) bot.pathfinder.thinkTimeout = think; }
   if (below() && mine.homes.casa) await ops.home({ action: 'go', name: 'casa' }, me, true).catch(() => check(me));
   if (!below()) return true;
   if (mine.homes.casa) return false;
@@ -599,6 +640,14 @@ async function fillUp(me) {
 }
 
 // A long way goes in legs, since only the chunks around her are loaded; water on the way is crossed straight.
+// A pillar, a wall or the floor itself was named: the nearest place to stand by it, or null when p is free or far.
+function standBy(p) {
+  if (!solid(bot.blockAt(p))) return null;
+  const stand = (q) => empty(bot.blockAt(q)) && empty(bot.blockAt(q.offset(0, 1, 0))) && solid(bot.blockAt(q.offset(0, -1, 0)));
+  const by = [];
+  for (let dx = -4; dx <= 4; dx++) for (let dz = -4; dz <= 4; dz++) for (let dy = -3; dy <= 4; dy++) { const q = p.offset(dx, dy, dz); if (stand(q)) by.push(q); }
+  return by.sort((a, b) => a.distanceTo(p) - b.distanceTo(p))[0] || null;
+}
 async function travel(x, y, z, me) {
   let fails = 0;
   if (below() && (y === undefined || y === null || y > mine.pit.y - 4) && !(await outOfMine(me))) throw new Error('não achei o caminho até a entrada da mina: home go tira você daqui');
@@ -4117,7 +4166,7 @@ async function intoMine(me) {
   if (!m?.bottom || m.dimension !== plain(bot.game.dimension) || Math.hypot(m.x - bot.entity.position.x, m.z - bot.entity.position.z) > 160) return false;
   if (bot.entity.position.y > m.y - 5) {
     await travel(m.x, m.y, m.z, me);
-    if (!(await onFoot(m.bottom, 1, 90000, me))) await bigDrops(() => walk(new goals.GoalNear(m.bottom.x, m.bottom.y, m.bottom.z, 1), 90000)).catch(() => check(me));
+    if (!(await alongMine(m.bottom, me))) await bigDrops(() => walk(new goals.GoalNear(m.bottom.x, m.bottom.y, m.bottom.z, 1), 90000)).catch(() => check(me));
   }
   return bot.entity.position.y < m.y - 4;
 }
@@ -4158,7 +4207,7 @@ async function mineTrip(args, me) {
     m.path = [...m.path, { what, from: key(from), to: key(at()), day: bot.time.day, ...(r.ores && Object.keys(r.ores).length ? { ores: r.ores } : {}) }].slice(-200);
     save();
   };
-  const goTo = async (p) => { if (at().y < m.y + 1 && at().distanceTo(p) > 6 && await onFoot(p, 0, 90000, me)) return true; await walk(new goals.GoalNear(p.x, p.y, p.z, 0), 45000).catch(() => check(me)); return at().distanceTo(p) < 1.6; };
+  const goTo = async (p) => { if (at().y < m.y + 1 && p.y < m.y - 3 && at().distanceTo(p) > 20) await alongMine(p, me); if (at().y < m.y + 1 && at().distanceTo(p) > 6 && await onFoot(p, 0, 30000, me)) return true; await walk(new goals.GoalNear(p.x, p.y, p.z, 0), 45000).catch(() => check(me)); return at().distanceTo(p) < 1.6; };
   me.progress = 'indo para a mina';
   const mouth = new Vec3(m.x, m.y, m.z);
   if (at().y > m.y - 4) {
@@ -4739,7 +4788,11 @@ const spareTools = () => {
 function rubbishDue() {
   if (mine.move || mine.wish || mine.rubbish === bot.time.day || !myChests(64).length) return null;
   const t = Object.entries(spareTools()).map(([n, k]) => `${k} ${n}`).join(', ');
-  return `hoje ainda não avaliou o lixo: olhe inventário e baús e chame throw_away com o que não serve (nada: items vazio)${t ? `. Ferramentas e armaduras guardadas ou repetidas: ${t}` : ''}`;
+  const full = myChests(64).filter((c) => c.known && c.known.free === 0);
+  const sum = {};
+  for (const c of full) for (const [n, k] of Object.entries(c.known.items)) sum[n] = (sum[n] || 0) + k;
+  const bulk = Object.entries(sum).filter(([n, k]) => k > 128 && !WORTH.test(n)).map(([n, k]) => `${k} ${n}`).join(', ');
+  return `hoje ainda não avaliou o lixo: olhe inventário e baús e chame throw_away com o que não serve (nada: items vazio)${t ? `. Ferramentas e armaduras guardadas ou repetidas: ${t}` : ''}${bulk ? `. Baús cheios, com ${bulk}: em throw_away um count maior que o que está com você tira o resto dos baús` : ''}`;
 }
 // Open lava under the sky and a place to throw from, two or three blocks off and never lower than it.
 function lavaPit() {
@@ -5562,7 +5615,7 @@ const ops = {
       const out = await climbOut(me);
       if (!out) throw new Error('não consegui abrir degraus: tem parede que não é minha, água ou lava encostada');
       return { out: true, at: short(bot.entity.position) };
-    }, script);
+    }, script, 10 * 60 * 1000);
   },
   async stairs_down({ to_y, toward }, script) {
     const goal = Math.floor(clamp(to_y, -58, 320, NaN));
@@ -5606,7 +5659,7 @@ const ops = {
     }, script, 14 * 60 * 1000);
   },
   async go_to({ x, y, z }, script) {
-    return run('andar', async (me) => { await travel(+x, y === undefined || y === null ? null : +y, +z, me); return { arrived: short(bot.entity.position), ...(me.by_boat ? { by_boat: me.by_boat } : {}), ...(me.swimming ? { swimming: me.swimming } : {}) }; }, script, 10 * 60 * 1000);
+    return run('andar', async (me) => { if (y === undefined || y === null) await travel(+x, null, +z, me); else { const want = new Vec3(Math.floor(+x), Math.floor(+y), Math.floor(+z)); if (!below() && want.distanceTo(bot.entity.position) > 40 && Math.abs(want.y - bot.entity.position.y) < 30) await travel(+x, null, +z, me); const by = standBy(want); if (by) me.instead = true; const to = by || want; await travel(to.x, to.y, to.z, me); } return { arrived: short(bot.entity.position), ...(me.instead ? { note: 'o ponto que você deu é um bloco sólido: fui para o lugar livre mais perto dele' } : {}), ...(me.by_boat ? { by_boat: me.by_boat } : {}), ...(me.swimming ? { swimming: me.swimming } : {}) }; }, script, 10 * 60 * 1000);
   },
   async follow({ name }) {
     const e = player(name);
@@ -5695,9 +5748,17 @@ const ops = {
       const moved = () => { jumped = true; };
       bot.on('messagestr', hear);
       bot.once('forcedMove', moved);
+      const refused = () => said.some((t) => /error|erro|cannot|não pode/i.test(t));
       bot.chat(`/${{ go: 'home', set: 'sethome', delete: 'delhome' }[action]} ${what}`);
       for (let i = 0; i < 30 && !(action === 'go' ? jumped : said.length); i++) { check(me); await sleep(100); }
       await sleep(action === 'go' ? 1500 : 200);
+      if (action === 'set' && refused() && what === 'casa') {  // the server's limit counts the old one: that one goes first, under either name
+        for (const n of ['casa', 'home']) { bot.chat(`/delhome ${n}`); await sleep(700); }
+        said.length = 0;
+        bot.chat('/sethome casa');
+        for (let i = 0; i < 30 && !said.length; i++) { check(me); await sleep(100); }
+        await sleep(200);
+      }
       if (!bot) throw new Error('fora do jogo');
       bot.removeListener('messagestr', hear);
       bot.removeListener('forcedMove', moved);
@@ -5706,6 +5767,7 @@ const ops = {
         return { at: short(bot.entity.position), traveled: Math.round(from.distanceTo(bot.entity.position)) };
       }
       if (!said.length) throw new Error('o servidor não respondeu');
+      if (action === 'set' && refused()) throw new Error(`o servidor não marcou: ${said.join(' / ')}`);
       if (action === 'set') mine.homes[what] = { ...short(from), dimension: plain(bot.game.dimension) }; else delete mine.homes[what];
       save();
       return { homes: mine.homes, server_said: said.slice(0, 2) };
@@ -6092,7 +6154,7 @@ const ops = {
   },
   async store({ keep }, script) {
     return run('guardar', async (me) => {
-      if (Array.isArray(keep) && keep.length > 5) throw new Error('keep com no máximo 5 itens: a ideia é esvaziar');
+      if (Array.isArray(keep) && keep.length > 12) throw new Error('keep com no máximo 12 itens: a ideia é esvaziar');
       const stay = new Set((Array.isArray(keep) ? keep : []).map(plain));
       if (mine.design && !mine.design.done) for (const l of mine.design.legend || []) stay.add(plain(l.block));
       const best = new Set([...Object.keys(COST), ...Object.keys(ARMOR), 'shield'].map((k) => bestOf(k)?.slot));
@@ -6133,7 +6195,14 @@ const ops = {
         if (!count('chest')) {
           const bed = mine.bed && new Vec3(mine.bed.x, mine.bed.y, mine.bed.z);
           if (bed && bed.distanceTo(bot.entity.position) < 64) await travel(bed.x, bed.y, bed.z, me);  // the chest goes at home, by the bed
-          if (woodLeft() < 8) throw new Error('sem baú por perto e sem madeira para fazer um (8 tábuas)');
+          if (woodLeft() < 8) {
+            if (!bot.inventory.emptySlotCount()) { const least = [...put].sort((a, b) => a.count - b.count)[0]; put.splice(put.indexOf(least), 1); await bot.tossStack(least); }
+            for (const n of ['oak', 'birch', 'spruce', 'jungle', 'acacia', 'dark_oak', 'cherry', 'mangrove', 'pale_oak'].flatMap((k) => [`${k}_planks`, `${k}_log`])) {
+              if (woodLeft() >= 8) break;
+              if (inChests(n, 64)) await bring({ [n]: count(n) + Math.min(inChests(n, 64), /_log$/.test(n) ? 2 : 8) }, me);
+            }
+          }
+          if (woodLeft() < 8) throw new Error('os baús estão cheios e não há madeira para mais um (8 tábuas)');
           const table = bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 24 });
           if (table) await near(table.position);
           if (bot.inventory.emptySlotCount() < 2) {  // the chest itself needs a slot, and so may the table: two small stacks wait on the ground meanwhile
@@ -6200,6 +6269,7 @@ const ops = {
         const w = bot.currentWindow;
         if (!w) { await sleep(500); return { menu: false, server_said: said.slice(0, 3) }; }
         const problems = [];
+        let took = 0;
         for (const a of (Array.isArray(actions) ? actions : []).slice(0, 40)) {
           check(me);
           if (bot.currentWindow !== w) { problems.push('o menu fechou'); break; }
@@ -6214,7 +6284,12 @@ const ops = {
               await click(source);
               if (n === from.count) await click(to); else for (let i = 0; i < n; i++) await click(to, 1);
               if (w.selectedItem) await click(source);
-            } else if (a.take !== undefined) await click(Math.floor(clamp(a.take, 0, w.inventoryStart - 1, 0)), 0, 1);
+            } else if (a.take !== undefined) {
+              const k = Math.floor(clamp(a.take, 0, w.inventoryStart - 1, 0));
+              if (!w.slots[k]) throw new Error(`o slot ${k} está vazio: não há nada para tirar`);
+              await click(k, 0, 1);
+              took++;
+            }
             else if (a.click !== undefined) await click(Math.floor(clamp(a.click, 0, w.inventoryStart - 1, 0)), 0, a.shift ? 1 : 0);
             else if (a.wait && /^(furnace|smoker|blast_furnace)$/.test(block.name)) {  // nobody stands watching an oven: her body comes back for it
               const n = w.slots[0]?.count || 0;
@@ -6228,7 +6303,7 @@ const ops = {
         await sleep(400);
         const slots = [];
         for (let i = 0; i < w.inventoryStart; i++) { const s = w.slots[i]; if (s && !/glass_pane$/.test(s.name)) slots.push({ slot: i, item: idOf(s), count: s.count, ...(label(s) ? { name: label(s) } : {}) }); }
-        return { menu: true, slots: slots.slice(0, 60), size: w.inventoryStart, ...(problems.length ? { problems } : {}), ...(said.length ? { server_said: said.slice(0, 3) } : {}) };
+        return { menu: true, slots: slots.slice(0, 60), size: w.inventoryStart, ...(problems.length && !took && actions.every((a) => a.take !== undefined) ? { changed_something: false } : {}), ...(problems.length ? { problems } : {}), ...(said.length ? { server_said: said.slice(0, 3) } : {}) };
       } finally {
         bot.removeListener('messagestr', hear);
         if (bot.currentWindow) bot.closeWindow(bot.currentWindow);

@@ -2891,7 +2891,7 @@ async function digCellar(r, h, me) {
   const back = (y) => col(y).plus(SIDES[against]);
   const steps = [h.floor, y0 + 3, y0 + 2, y0 + 1];
   const unseen = (p) => ((p.x === h.x1 || p.x === h.x2) && (p.z === h.z1 || p.z === h.z2)) || p.equals(back(p.y));  // the corners, and what is behind the ladder
-  const undone = () => ({ inner: inner.filter((p) => solid(bot.blockAt(p)) && !FURNITURE.test(name(p)) && !(owns(bot.blockAt(p)) && !NATURAL.has(name(p)))), walls: walls.filter((p) => name(p) !== wanted(p) && !(unseen(p) && solid(bot.blockAt(p)))), base: base.filter((p) => !(solid(bot.blockAt(p)) && /stone|slate|andesite|diorite|granite|tuff/.test(name(p)))), ladder: steps.filter((y) => name(col(y)) !== 'ladder') });
+  const undone = () => ({ inner: inner.filter((p) => solid(bot.blockAt(p)) && !FURNITURE.test(name(p)) && !(owns(bot.blockAt(p)) && !NATURAL.has(name(p)))), walls: walls.filter((p) => name(p) !== wanted(p) && !(unseen(p) && (solid(bot.blockAt(p)) || SIDEWAYS.map((f) => p.plus(f)).filter((q) => walls.some((k) => k.equals(q))).every((q) => solid(bot.blockAt(q)))))), base: base.filter((p) => !(solid(bot.blockAt(p)) && /stone|slate|andesite|diorite|granite|tuff/.test(name(p)))), ladder: steps.filter((y) => name(col(y)) !== 'ladder') });
   let left = undone();
   let around = hollows(h);
   if (![left.inner, left.walls, left.base, left.ladder, around].some((l) => l.length)) return null;
@@ -2951,7 +2951,7 @@ async function digCellar(r, h, me) {
   await fill();  // with the dirt that came out
   around = hollows(h).filter((k) => k.p.y < h.floor);  // the trench on top can be closed from the outside, at any time
   if (around.length && undone().walls.length) return { problem: `falta fechar o oco em volta com terra, e isso vem antes das paredes${why ? ` (${why})` : ''}`, still_need: { dirt: Math.max(0, around.length - count('dirt')) } };
-  await each('paredes', () => undone().walls.sort((a, b) => a.y - b.y || away(a) - away(b)), (p) => put(p, wanted(p) || r.stone));
+  await each('paredes', () => undone().walls.sort((a, b) => unseen(b) - unseen(a) || a.y - b.y || away(a) - away(b)), (p) => put(p, wanted(p) || r.stone));
   await each('piso', () => undone().base.sort((a, b) => away(b) - away(a)), (p) => put(p, r.stone));
   await each('limpando', () => undone().inner, (p) => dig(bot.blockAt(p)));  // steps of hers left there
   for (const y of [y0 + 1, y0 + 2, y0 + 3, h.floor]) await rung(y).catch((e) => { check(me); why = `escada: ${e.message}`; });

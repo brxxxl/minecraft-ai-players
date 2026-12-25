@@ -545,6 +545,8 @@ function crust(p, deep = 4) {
   return true;
 }
 // The ground right under her own houses and farms.
+// Ground under a floor, of anyone's: what holds the houses up is never dug away.
+const cellarOf = (p) => underHome(p) || (inVillage(p) && p.y > (mine.homes.casa?.y ?? 64) - 10);
 function underHome(p) {
   if (plain(bot.game.dimension) !== 'overworld') return false;
   return mine.houses.some((k) => k.size && p.x >= k.x - 2 && p.x <= k.x + k.size + 1 && p.z >= k.z - 2 && p.z <= k.z + k.size + 1 && p.y > k.y - 6 && p.y < k.y + 1)
@@ -2950,7 +2952,7 @@ async function digCellar(r, h, me) {
   await pickUp(8, me).catch(() => check(me));
   await fill();  // with the dirt that came out
   around = hollows(h).filter((k) => k.p.y < h.floor);  // the trench on top can be closed from the outside, at any time
-  if (around.length && undone().walls.length) return { problem: `falta fechar o oco em volta com terra, e isso vem antes das paredes${why ? ` (${why})` : ''}`, still_need: { dirt: Math.max(0, around.length - count('dirt')) } };
+  if (around.length && undone().walls.length) return { problem: `falta fechar o oco em volta com terra, e isso vem antes das paredes${why ? ` (${why})` : ''}`, still_need: { dirt: Math.max(0, around.length - count('dirt')) }, ...(night() ? { when: 'terra só tem longe das casas, e de noite o corpo não sai: de manhã ele busca e continua o porão sozinho. Até lá faça outra coisa, e não tire terra daqui' } : {}) };
   await each('paredes', () => undone().walls.sort((a, b) => unseen(b) - unseen(a) || a.y - b.y || away(a) - away(b)), (p) => put(p, wanted(p) || r.stone));
   await each('piso', () => undone().base.sort((a, b) => away(b) - away(a)), (p) => put(p, r.stone));
   await each('limpando', () => undone().inner, (p) => dig(bot.blockAt(p)));  // steps of hers left there
@@ -6457,6 +6459,7 @@ const ops = {
     const into = fill ? plain(fill) : '';
     if (into && !bot.registry.blocksByName[into]) throw new Error(`fill: ${into} não é um bloco`);
     if (!into && (!script || script.name === 'script')) {  // her own idea, not a step of something else
+      if (left.some((p) => { const b = bot.blockAt(p); return b && NATURAL.has(b.name) && !owns(b) && !crust(p) && !mine.scaffold.includes(spot(p)) && cellarOf(p); })) throw new Error('esse chão fica embaixo das casas e não se tira: terra é longe daqui, de dia (collect), e o porão quem cava é o remodel');
       const ground = left.filter((p) => crust(p) && !owns(bot.blockAt(p)));
       if (ground.length && below()) throw new Error('isso abre a mina para a rua: ela tem uma saída só. climb_out leva você até a entrada');
       if (ground.length && ringed(ground) > 0.6) throw new Error('isso deixa um buraco no chão, e chão não se cava: pedra e minério são com mine_trip, terra é com collect, caminho com build_path, trilho com rail. Para trocar o bloco do chão por outro, mande fill com o bloco novo');
@@ -6510,8 +6513,7 @@ const ops = {
       const up = bot.entity.position.y;
       const ground = NATURAL.has(name) && first.boundingBox === 'block' && !/^(cactus|bamboo|melon|pumpkin|ancient_debris)$/.test(name);
       // Of the ground, only bumps and slopes, and away from where the two of them live: never a hole.
-      const cellar = (p) => underHome(p) || (inVillage(p) && p.y > (mine.homes.casa?.y ?? 64) - 10);  // under a floor too, of anyone's
-      const leavesHole = (p) => ground && (cellar(p) || (crust(p) && (ringed([p]) > 0.5 || inVillage(p))));
+      const leavesHole = (p) => ground && (cellarOf(p) || (crust(p) && (ringed([p]) > 0.5 || inVillage(p))));
       const down = rock && goal >= 4 && (!mine.pit || up > mine.pit.y - 5) && await intoMine(me).catch(() => { check(me); return false; });
       const low = down ? Math.floor(bot.entity.position.y) : -Infinity;  // the walls, never the floor of her own way
       let got = 0;

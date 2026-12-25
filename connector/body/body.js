@@ -6459,7 +6459,7 @@ const ops = {
     const into = fill ? plain(fill) : '';
     if (into && !bot.registry.blocksByName[into]) throw new Error(`fill: ${into} não é um bloco`);
     if (!into && (!script || script.name === 'script')) {  // her own idea, not a step of something else
-      if (left.some((p) => { const b = bot.blockAt(p); return b && NATURAL.has(b.name) && !owns(b) && !crust(p) && !mine.scaffold.includes(spot(p)) && cellarOf(p); })) throw new Error('esse chão fica embaixo das casas e não se tira: terra é longe daqui, de dia (collect), e o porão quem cava é o remodel');
+      if (left.some((p) => { const b = bot.blockAt(p); return b && NATURAL.has(b.name) && !owns(b) && !mine.scaffold.includes(spot(p)) && (crust(p) ? underHome(p) && p.y < (mine.homes.casa?.y ?? p.y) - 1 : cellarOf(p)); })) throw new Error('esse chão fica embaixo das casas e não se tira: terra é longe daqui, de dia (collect), e o porão quem cava é o remodel');
       const ground = left.filter((p) => crust(p) && !owns(bot.blockAt(p)));
       if (ground.length && below()) throw new Error('isso abre a mina para a rua: ela tem uma saída só. climb_out leva você até a entrada');
       if (ground.length && ringed(ground) > 0.6) throw new Error('isso deixa um buraco no chão, e chão não se cava: pedra e minério são com mine_trip, terra é com collect, caminho com build_path, trilho com rail. Para trocar o bloco do chão por outro, mande fill com o bloco novo');

@@ -2797,7 +2797,11 @@ function hollows(h) {
       list.push({ p, off });
     }
   }
-  return list.sort((a, b) => b.off - a.off || a.p.y - b.p.y);
+  // A pocket the earth already closes off, a step or two away, is nobody's hole.
+  const by = new Map(list.map((k) => [key(k.p), k]));
+  const open = new Set(list.filter((k) => k.off === 1).map((k) => key(k.p)));
+  for (const id of open) for (const f of FACES) { const q = key(by.get(id).p.plus(f)); if (by.has(q)) open.add(q); }
+  return list.filter((k) => open.has(key(k.p))).sort((a, b) => b.off - a.off || a.p.y - b.p.y);
 }
 // Dirt from slopes out of the village: none is taken near the houses.
 async function dirtFor(n, h, me) {
@@ -2899,6 +2903,7 @@ async function digCellar(r, h, me) {
   if (![left.inner, left.walls, left.base, left.ladder, around].some((l) => l.length)) return null;
   me.limit += 25 * 60000;
   me.progress = 'porão: juntando material';
+  if (!bestOf('pickaxe') || lasts(bestOf('pickaxe')) < 60) await ops.gear({ tools: ['pickaxe'] }, me).catch(() => check(me));
   if (bot.inventory.emptySlotCount() < 8) await ops.store({}, me).catch(() => check(me));
   const need = left.ladder.length ? { ladder: left.ladder.length } : {};
   for (const n of [...left.walls.map((p) => wanted(p) || r.stone), ...left.base.map(() => r.stone)]) need[n] = (need[n] || 0) + 1;

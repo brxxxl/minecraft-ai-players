@@ -2799,7 +2799,7 @@ function hollows(h) {
   }
   // A pocket the earth already closes off, a step or two away, is nobody's hole.
   const by = new Map(list.map((k) => [key(k.p), k]));
-  const open = new Set(list.filter((k) => k.off === 1).map((k) => key(k.p)));
+  const open = new Set(list.filter((k) => k.off === 1 && (k.p.y === h.floor || SIDEWAYS.some((f) => { const q = k.p.plus(f); return q.x >= h.x1 && q.x <= h.x2 && q.z >= h.z1 && q.z <= h.z2 && !solid(bot.blockAt(q)); }))).map((k) => key(k.p)));
   for (const id of open) for (const f of FACES) { const q = key(by.get(id).p.plus(f)); if (by.has(q)) open.add(q); }
   return list.filter((k) => open.has(key(k.p))).sort((a, b) => b.off - a.off || a.p.y - b.p.y);
 }
@@ -2957,7 +2957,8 @@ async function digCellar(r, h, me) {
   await pickUp(8, me).catch(() => check(me));
   await fill();  // with the dirt that came out
   around = hollows(h).filter((k) => k.p.y < h.floor);  // the trench on top can be closed from the outside, at any time
-  if (around.length && undone().walls.length) return { problem: `falta fechar o oco em volta com terra, e isso vem antes das paredes${why ? ` (${why})` : ''}`, still_need: { dirt: Math.max(0, around.length - count('dirt')) }, ...(night() ? { when: 'terra só tem longe das casas, e de noite o corpo não sai: de manhã ele busca e continua o porão sozinho. Até lá faça outra coisa, e não tire terra daqui' } : {}) };
+  // A few out of her reach, with the dirt in hand, do not stop the work: the wall closes them in.
+  if (around.length && undone().walls.length && !(around.length <= 6 && count('dirt') >= around.length)) return { problem: `falta fechar o oco em volta com terra, e isso vem antes das paredes${why ? ` (${why})` : ''}`, still_need: { dirt: Math.max(0, around.length - count('dirt')) }, ...(night() ? { when: 'terra só tem longe das casas, e de noite o corpo não sai: de manhã ele busca e continua o porão sozinho. Até lá faça outra coisa, e não tire terra daqui' } : {}) };
   await each('paredes', () => undone().walls.sort((a, b) => unseen(b) - unseen(a) || a.y - b.y || away(a) - away(b)), (p) => put(p, wanted(p) || r.stone));
   await each('piso', () => undone().base.sort((a, b) => away(b) - away(a)), (p) => put(p, r.stone));
   await each('limpando', () => undone().inner, (p) => dig(bot.blockAt(p)));  // steps of hers left there
@@ -2970,7 +2971,7 @@ async function digCellar(r, h, me) {
   left = undone();
   around = hollows(h);
   const n = left.inner.length + left.walls.length + left.base.length + left.ladder.length;
-  if (!n && !around.length) return null;
+  if (!n) return null;  // what is left of the trench outside does not keep the furniture waiting
   return { cellar: { dig: left.inner.length, walls: left.walls.length, floor: left.base.length, ladder: left.ladder.length, dirt_around: around.length }, ...(around.length > count('dirt') ? { still_need: { dirt: around.length - count('dirt') } } : {}), ...(why ? { problem: why } : {}) };
 }
 // A blast furnace takes smooth stone, which is stone burnt twice.

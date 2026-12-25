@@ -42,9 +42,13 @@ with open(os.environ.get("CONFIG", f"{HERE}/config.json"), encoding="utf-8") as 
 SERVER = {"name": "Minecraft", "about": "survival", "host": "127.0.0.1", "client_version": "", "plugins": [], **CONFIG.get("server", {})}
 LANGUAGE = CONFIG.get("language", "português do Brasil")
 # The few lines said without the model; "sayings" in config.json puts them in any other language.
-SAYINGS = {**({"capped": "Bati meu limite de uso por agora, vou deslogar. Volto {when}.", "away": "Bati meu limite de uso, volto {when}.", "failed": "Buguei aqui, tenta de novo daqui a pouco.", "when": "%d/%m às %H:%M"}
+SAYINGS = {**({"capped": "Bati meu limite de uso por agora, vou deslogar. Volto {when}.", "away": "Bati meu limite de uso, volto {when}.", "failed": "Buguei aqui, tenta de novo daqui a pouco.", "when": "%d/%m às %H:%M",
+              "help": "{peer}, morri {n} vezes tentando pegar minhas coisas. Vem comigo buscar a minha lápide!", "helped": "Valeu pela ajuda, {peer}! Por agora acabou a busca da lápide.", "coming": "Tô indo, {peer}! Me espera que eu vou junto."}
               if LANGUAGE.lower().startswith("port") else
-              {"capped": "I hit my usage limit for now, logging off. Back {when}.", "away": "I hit my usage limit, back {when}.", "failed": "I glitched, try again in a bit.", "when": "%b %d at %H:%M"}), **CONFIG.get("sayings", {})}
+              {"capped": "I hit my usage limit for now, logging off. Back {when}.", "away": "I hit my usage limit, back {when}.", "failed": "I glitched, try again in a bit.", "when": "%b %d at %H:%M",
+               "help": "{peer}, I died {n} times going for my things. Come with me to my grave!", "helped": "Thanks for the help, {peer}! Done with the grave for now.", "coming": "On my way, {peer}! Wait for me, we go together."}), **CONFIG.get("sayings", {})}
+# The lines that bring the other player's body along to a grave, and send it home: known by their words, so all players share one config.
+HELP = {k: re.compile(re.escape(SAYINGS[k]).replace(r"\{peer\}", ".+?").replace(r"\{n\}", r"\d+")) for k in ("help", "helped")}
 # Each player is its own process and state. The names are what people call it in the chat.
 PLAYERS = {k: {"names": [k], "color": "#B266FF", "engine": "claude", "name": k.capitalize(), "about": "", "neighbor": "", "account": "offline", **p}
            for k, p in CONFIG["players"].items()}
@@ -472,6 +476,7 @@ class Body:
         self.password = password
         self.on_job = on_job
         self.on_hit = lambda name: None
+        self.on_help = lambda event, n: None
         self.inside = False
         self.busy = 0        # since when a long action is running, 0 when none is
         self.humans = []
@@ -512,6 +517,8 @@ class Body:
                     self.on_hit(clean(str(msg.get("name")), 20))
                 elif msg.get("event") == "slept":
                     log("body: slept", msg["result"])  # on her own, with the others: nothing to tell
+                elif msg.get("event") in ("help", "helped"):
+                    threading.Thread(target=self.on_help, args=(msg["event"], msg.get("n", 2)), daemon=True).start()
                 elif msg.get("event") == "stuck":
                     log("body: no step taken, joining again", msg)
                 elif msg.get("event") in ("end", "kicked", "error"):
@@ -804,7 +811,7 @@ class Repeats:
 
     FREE = LOOK | {"wait", "stop", "recipe", "chests", "house", "mine_map", "server_command", "say"}
     BY_TIME = {"harvest", "sleep", "use_item", "equip", "eat", "open_grave", "kit"}  # only time changes these, not something else she did
-    NOT_HERS = re.compile(r"interrompid|l[aá]pide sozinha|parei para|não está no jogo|não respondeu|fora do jogo|parei para")
+    NOT_HERS = re.compile(r"interrompid|l[aá]pide sozinha|parei para|indo junto|não está no jogo|não respondeu|fora do jogo|parei para")
 
     def __init__(self):
         self.bad = {}        # (name, arguments) -> times it came to nothing
@@ -1316,6 +1323,7 @@ class Player:
         self.order_event = 0
         self.body = Body(password, self.on_job)
         self.body.on_hit = self.on_hit
+        self.body.on_help = self.on_help
         self.tools = Tools(self.body, self.memory, self.run_order, lambda: self.orders, self.on_chat, self.on_nudge, self.speak)
         self.tools.event = lambda: self.order_event
 
@@ -1378,12 +1386,35 @@ class Player:
     def on_peer(self, name, msg):
         """A line of another AI player that names this one. It waits for the running turn instead of cutting it."""
         now = time.time()
+        if now >= self.body.off_until and HELP["helped"].fullmatch(msg):
+            self.body.call("escort_end", {})
+            return
+        if now >= self.body.off_until and HELP["help"].fullmatch(msg):  # a call for help is not a talk: her body goes, the model is only told
+            threading.Thread(target=self.escort, args=(name,), daemon=True).start()
+            return
         with self.cond:
             times = [t for t in self.recent.get(name, []) if now - t < PEER_TALK[1]]
             if now < self.body.off_until or len(times) >= PEER_TALK[0]:
                 return
             self.recent[name] = times + [now]
             self.pending.append((now, name, clean(msg, 256)))
+            self.cond.notify()
+
+    def on_help(self, event, n):
+        """Her body asks the other one along to a grave that killed her twice, or thanks him after it."""
+        for name in PEERS:
+            line = SAYINGS[event].replace("{peer}", name).replace("{n}", str(n))
+            log("help:", line)
+            self.body.say([line])
+
+    def escort(self, name):
+        r = self.body.call("escort", {"name": name})
+        log("escort:", name, r)
+        if not r.get("coming"):
+            return
+        self.body.say([SAYINGS["coming"].replace("{peer}", name)])
+        with self.cond:
+            self.pending.append((time.time(), None, json.dumps({"corpo": f"{name} morreu 2 vezes buscando a lápide e pediu ajuda: o seu corpo já está indo junto, lutando do lado. Não precisa agir; use wait ou termine a resposta"}, ensure_ascii=False)))
             self.cond.notify()
 
     def on_nudge(self, msg):

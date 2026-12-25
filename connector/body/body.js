@@ -182,7 +182,11 @@ function connect() {
   });
   me.on('death', () => {
     const p = short(me.entity.position);
+    const hunting = (job && !job.done && job.name === 'lápide') || mine.graves.some((g) => g.dimension === plain(me.game.dimension) && Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z) < 40);
+    mine.fell = hunting ? (mine.fell || 0) + 1 : 0;
     if (job && !job.done) job.cancelled = 'você morreu';
+    me.pathfinder.setGoal(null);  // or she comes back to life walking on to where she was going
+    me.clearControlStates();
     noteGrave(p, plain(me.game.dimension));
     send({ event: 'died', at: { ...p, dimension: plain(me.game.dimension) } });
   });
@@ -655,6 +659,7 @@ async function alongMine(p, me) {
   try {
     for (const w of way) {
       check(me);
+      await together(me);
       if (bot.health <= 7 && mine.homes.casa) throw new Error('vida baixa na mina');
       const from = last;
       if (w.end) last = w.p;
@@ -736,6 +741,7 @@ async function travel(x, y, z, me) {
   if (inHole() && !(Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z) < 3 && y <= bot.entity.position.y)) await climbOut(me);
   for (;;) {
     check(me);
+    await together(me);
     const at = bot.entity.position;
     const far = Math.hypot(x - at.x, z - at.z);
     const turn = Math.atan2(z - at.z, x - at.x) + [0, 0.7, -0.7, 1.4, -1.4, 0][fails];
@@ -1378,7 +1384,7 @@ const left = (radius) => Object.values(bot.entities).filter((e) => e.name === 'i
 // Inside a script (script = its job) an action is just a step of that job.
 async function run(name, fn, script, limit = JOB_LIMIT, why = true, auto = false) {
   if (script) { check(script); return fn(script); }
-  if (fetching()) throw new Error('você está buscando a sua lápide sozinha, isso vem antes: use wait');
+  if (fetching()) throw new Error(busyWith());
   if (job && !job.done && job.name === name && /^(lutar|colher|dormir)$/.test(name)) return { ok: true, running: true, progress: job.progress, note: 'já está fazendo isso' };
   if (job && !job.done) await halt(why);
   const me = job = { name, started: Date.now(), cancelled: false, done: false, progress: '', limit, auto };
@@ -3713,17 +3719,17 @@ async function moveHouse(args, me) {
 }
 
 // ---- her graves: fetched by herself, before anything else, without the model ----
-const PASSIVE = new Set(['status', 'nearby', 'inventory', 'find_block', 'look_around', 'view', 'find_flat', 'mark_place', 'block_at', 'vanilla_recipe', 'house', 'wait', 'stop', 'look_at', 'chests', 'mine_map']);
+const PASSIVE = new Set(['status', 'nearby', 'inventory', 'find_block', 'look_around', 'view', 'find_flat', 'mark_place', 'block_at', 'vanilla_recipe', 'house', 'wait', 'stop', 'look_at', 'chests', 'mine_map', 'escort', 'escort_end']);
 let carrying = 0;
 const night = () => bot.time.timeOfDay >= 12500 && bot.time.timeOfDay < 23400;
-const fetching = () => !!job && !job.done && job.name === 'lápide' && job.auto;
+const fetching = () => !!job && !job.done && (job.name === 'lápide' || job.name === 'ajudar') && job.auto;
+const busyWith = () => (job.name === 'ajudar' ? 'você está indo junto com o outro buscar a lápide, isso vem antes: use wait' : 'você está buscando a sua lápide sozinha, isso vem antes: use wait');
 
 function noteGrave(p, dimension) {
   if (!carrying) return;  // nothing on her, no grave
   if (!mine.graves.some((g) => g.dimension === dimension && Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z) < 2)) mine.graves.push({ ...p, dimension, tries: 0, next: 0 });
-  // Dying again where others already lie: whatever kills her is still there, so all of them wait, longer each time.
-  const near_ = mine.graves.filter((g) => g.dimension === dimension && Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z) < 40);
-  if (near_.length > 1) for (const g of near_) g.next = Math.max(g.next, Date.now() + (near_.length - 1) * 10 * 60000);
+  // Killed on the way to a grave, twice in a row: the next time it is not alone (see withPeer).
+  if (mine.fell >= 2) for (const g of mine.graves) { g.tries = Math.min(g.tries, 3); g.next = Date.now() + Math.min(mine.fell - 1, 10) * 60000; }
   save();
 }
 
@@ -3800,15 +3806,108 @@ async function stairsTo(p, me) {
   await ops.stairs_down({ to_y: p.y, toward: free.side }, me);
 }
 
+// Fit to go for a grave: life, food, a sword and something on her chest, made first if need be. Gives back what is still missing.
+async function armUp(me, quick = false) {
+  me.progress = 'me preparando para a lápide';
+  const meals = () => bot.inventory.items().filter(edible).reduce((n, i) => n + i.count, 0);
+  if (!bestOf('sword') && bot.inventory.emptySlotCount() > 5) await ops.kit({ name: 'tools' }, me).catch(() => check(me));
+  if (['sword', 'shield', 'chestplate', 'leggings', 'helmet', 'boots'].some((k) => !bestOf(k))) await ops.gear({}, me).catch(() => check(me));
+  await dress().catch(() => check(me));
+  if (!quick && meals() < 6) await ops.get_food({ count: 8 }, me).catch(() => check(me));
+  for (const t = Date.now(); (bot.health < 19 || bot.food < 18) && Date.now() - t < (quick ? 45000 : 150000);) {
+    check(me);
+    if (bot.food < 20) await eat().catch(() => {});
+    await sleep(1500);
+  }
+  return [bestOf('sword') ? '' : 'espada', bestOf('chestplate') ? '' : 'peitoral (cobre serve: 8 copper_ingot)', meals() >= 3 ? '' : 'comida', bot.health >= 17 ? '' : 'vida'].filter(Boolean);
+}
+// ---- the two AIs, together for a grave that killed one of them twice: he calls, and the other's body goes along whatever it was doing ----
+let mate = null;       // who is going with her now
+let called = false;
+let misses = 0;
+let escortOver = false;
+const HELP_WAIT = 6 * 60000;
+const entityOf = (name) => bot?.players[name]?.entity || null;
+async function withPeer(me) {
+  if (mine.homes.casa && bot.entity.position.distanceTo(new Vec3(mine.homes.casa.x, mine.homes.casa.y, mine.homes.casa.z)) > 30) await ops.home({ action: 'go', name: 'casa' }, me, true).catch(() => check(me));
+  called = true;
+  misses = 0;
+  send({ event: 'help', n: mine.fell });
+  for (const t = Date.now(); Date.now() - t < HELP_WAIT;) {
+    check(me);
+    me.progress = `esperando ${PEER} para irmos juntos`;
+    if (!bot.players[PEER]) return false;
+    if (Date.now() - t > 4000 && entityOf(PEER)?.position.distanceTo(bot.entity.position) < 7) { mate = PEER; return true; }
+    await upkeep();
+    await sleep(500);
+  }
+  return false;
+}
+// Never far ahead of the one who came to help.
+async function together(me) {
+  if (!mate) return;
+  for (const t = Date.now(); Date.now() - t < 20000;) {
+    check(me);
+    const e = entityOf(mate);
+    if (e && e.position.distanceTo(bot.entity.position) < 9) return;
+    await upkeep();
+    await sleep(400);
+  }
+  if (++misses >= 3) mate = null;  // dead or lost on the way
+}
+async function helpOut(name, me) {
+  escortOver = false;
+  if (mine.homes.casa && (below() || !entityOf(name) || bot.entity.position.y < mine.homes.casa.y - 12)) await ops.home({ action: 'go', name: 'casa' }, me, true).catch(() => check(me));
+  await armUp(me, true);
+  let lost = Date.now();
+  let killed = 0;
+  while (!escortOver && Date.now() - lost < 30000) {
+    check(me);
+    me.progress = `indo com ${name} buscar a lápide`;
+    const e = entityOf(name);
+    if (!e) { await sleep(500); continue; }
+    lost = Date.now();
+    await upkeep();
+    const mob = bot.nearestEntity((x) => hostile(x) && !NOT_WORTH_FIGHTING.has(x.name) && x.name !== 'creeper' && !((x.spared || 0) > Date.now()) && (x.position.distanceTo(e.position) < 9 || x.position.distanceTo(bot.entity.position) < 9) && sees(x));
+    if (mob && bot.health > HURT) { if (await strike(mob, 9000, me)) killed++; continue; }
+    if (e.position.distanceTo(bot.entity.position) > 3.5) await walk(new goals.GoalNear(e.position.x, e.position.y, e.position.z, 2), 8000).catch(() => check(me));
+    else await sleep(300);
+  }
+  if (mine.homes.casa && bot.entity.position.distanceTo(new Vec3(mine.homes.casa.x, mine.homes.casa.y, mine.homes.casa.z)) > 24) await ops.home({ action: 'go', name: 'casa' }, me, true).catch(() => check(me));
+  return { helped: name, killed };
+}
+
 async function fetchGraves(me) {
+  try { return await toGraves(me); } finally { mate = null; if (called) { called = false; send({ event: 'helped' }); } }
+}
+async function toGraves(me) {
   const got = [];
   const later = [];
+  let fit = false;
   for (;;) {
     check(me);
     const here = bot.entity.position;
     const g = dueGrave(here);
     if (!g) break;
     const p = new Vec3(g.x, g.y, g.z);
+    // Far or deep, never as she came back to life: fit first, and after two deaths on the way not alone.
+    if (!fit && !inNether() && (p.y < here.y - 12 || p.distanceTo(here) > 40) && (!mine.homes.casa || Math.abs(here.y - mine.homes.casa.y) < 8)) {
+      const began = Date.now();
+      me.left = false;
+      me.limit += 15 * 60000;
+      const wait = (min) => { for (const x of mine.graves) x.next = Math.max(x.next, Date.now() + min * 60000); save(); };
+      const lacks = await armUp(me);
+      if (lacks.length) { wait(15); later.push(`ainda não fui: falta ${lacks.join(', ')}. Arrume isso, que eu vou sozinha buscar`); break; }
+      if (mine.fell >= 2) {
+        if (PEER && bot.players[PEER]) {
+          if (!(await withPeer(me))) { wait(3); later.push(`chamei ${PEER} para ir junto e ainda não chegou: chamo de novo já já`); break; }
+        } else if (Date.now() - (mine.alone || 0) < 20 * 60000) { wait(5); later.push('morri 2 vezes buscando, e não há quem vá junto agora: tento sozinha daqui a pouco'); break; } else mine.alone = Date.now();
+      }
+      fit = true;
+      me.limit += Date.now() - began - 15 * 60000;
+      if (bot.entity.position.distanceTo(here) > 12) continue;  // she moved while getting ready: look again which is nearest
+    }
+    me.left = true;
     me.progress = `indo à lápide em ${key(p)}, a ${Math.round(p.distanceTo(here))} blocos`;
     g.tries++;
     g.last = Date.now();
@@ -3839,7 +3938,7 @@ async function fetchGraves(me) {
       await sleep(600);
       const seen = bot.nearestEntity((e) => e.name === 'interaction' && e.position.distanceTo(p) <= 4);
       const r = seen ? await openGrave(me, p) : { opened: true, gone: true };
-      if (r.opened) { mine.graves = mine.graves.filter((x) => x !== g); save(); if (!r.gone) got.push(key(p)); } else later.push(`${key(p)}: não abriu`);
+      if (r.opened) { mine.graves = mine.graves.filter((x) => x !== g); if (!r.gone) mine.fell = 0; save(); if (!r.gone) got.push(key(p)); } else later.push(`${key(p)}: não abriu`);
     } catch (e) {
       check(me);
       later.push(`${key(p)}: ${e.message}`);
@@ -3865,14 +3964,14 @@ async function fetchGraves(me) {
 function dueGrave(here = bot.entity.position) {
   const dim = plain(bot.game.dimension);
   return mine.graves.filter((g) => g.dimension === dim && g.tries < 6 && (Math.hypot(g.x - here.x, g.y - here.y, g.z - here.z) < 30 ? Date.now() - (g.last || 0) > 60000  // right there: no waiting, day or night
-    : g.next <= Date.now() && !(night() && (g.tries || Math.hypot(g.x - here.x, g.z - here.z) > 60))))
+    : g.next <= Date.now() && !(night() && (g.tries || g.y < here.y - 12 || Math.hypot(g.x - here.x, g.z - here.z) > 60))))
     .sort((a, b) => Math.hypot(a.x - here.x, a.z - here.z) - Math.hypot(b.x - here.x, b.z - here.z))[0];
 }
 
 setInterval(() => {
   if (!ready || !bot.health) return;
   carrying = bot.inventory.items().length;
-  if (!mine.graves.length || bot.isSleeping || caring || (job && !job.done && /^(lápide|dormir|lutar|script)$/.test(job.name)) || bot.health < 10 || foe() || !dueGrave()) return;
+  if (!mine.graves.length || bot.isSleeping || caring || (job && !job.done && /^(lápide|ajudar|dormir|lutar|script)$/.test(job.name)) || bot.health < 10 || foe() || !dueGrave()) return;
   if (bot.inventory.emptySlotCount() < 3) return;
   send({ event: 'auto', name: 'lápide' });
   run('lápide', fetchGraves, null, 12 * 60 * 1000, 'parei para buscar a lápide', true).then((r) => { if (!r.running) send({ event: 'job', name: 'lápide', result: r }); }, (e) => send({ event: 'job', name: 'lápide', result: { ok: false, error: e.message } }));
@@ -4269,6 +4368,16 @@ function noNewHole(script) {
   throw new Error(m ? `nada de buraco novo: a sua mina tem uma entrada só, em ${m.x},${m.y},${m.z}. Use mine_trip, que desce por ela` : 'nada de buraco avulso: use mine_trip, que faz a sua mina, com uma entrada só');
 }
 
+// The oldest dead-end galleries leave the map when it gets long, never the stairs and corridors: without them there is no way in or out.
+function lessMap(path, most = 200) {
+  const v = (s) => new Vec3(...s.split(',').map(Number));
+  let over = path.length - most;
+  return path.filter((l, i) => {
+    if (over <= 0 || l.what !== 'galeria' || path.some((o, k) => k > i && o.what !== 'galeria' && v(o.from).distanceTo(v(l.to)) < 3)) return true;
+    over--;
+    return false;
+  });
+}
 async function mineTrip(args, me) {
   if (!bestOf('pickaxe') || lasts(bestOf('pickaxe')) < 40) await ops.gear({ tools: ['pickaxe'] }, me);
   if (count('torch') < 16) await ops.craft({ item: 'torch', count: 16 }, me).catch(() => check(me));
@@ -4293,7 +4402,7 @@ async function mineTrip(args, me) {
   const at = () => bot.entity.position.floored();
   const dug = (r, from, what) => {
     for (const [k, n] of Object.entries(r.ores || {})) ores[k] = (ores[k] || 0) + n;
-    m.path = [...m.path, { what, from: key(from), to: key(at()), day: bot.time.day, ...(r.ores && Object.keys(r.ores).length ? { ores: r.ores } : {}) }].slice(-200);
+    m.path = lessMap([...m.path, { what, from: key(from), to: key(at()), day: bot.time.day, ...(r.ores && Object.keys(r.ores).length ? { ores: r.ores } : {}) }]);
     save();
   };
   const goTo = async (p) => { if (at().y < m.y + 1 && p.y < m.y - 3 && at().distanceTo(p) > 20) await alongMine(p, me).catch(async (e) => { check(me); await ops.home({ action: 'go', name: 'casa' }, me, true); throw e; }); if (at().y < m.y + 1 && at().distanceTo(p) > 6 && await onFoot(p, 0, 30000, me)) return true; await walk(new goals.GoalNear(p.x, p.y, p.z, 0), 45000).catch(() => check(me)); return at().distanceTo(p) < 1.6; };
@@ -5749,6 +5858,7 @@ const ops = {
     }, script, 14 * 60 * 1000);
   },
   async go_to({ x, y, z }, script) {
+    if (!script && mine.fell >= 2 && y !== undefined && y !== null && mine.graves.some((g) => Math.hypot(g.x - x, g.y - y, g.z - z) < 10 && g.y < bot.entity.position.y - 12)) throw new Error('você já morreu 2 vezes indo a essa lápide: o seu corpo se equipa e chama o outro para irem juntos, sozinho. Faça outra coisa em casa enquanto isso');
     return run('andar', async (me) => { if (y === undefined || y === null) await travel(+x, null, +z, me); else { const want = new Vec3(Math.floor(+x), Math.floor(+y), Math.floor(+z)); if (!below() && want.distanceTo(bot.entity.position) > 40 && Math.abs(want.y - bot.entity.position.y) < 30) await travel(+x, null, +z, me); const by = standBy(want); if (by) me.instead = true; const to = by || want; await travel(to.x, to.y, to.z, me); } return { arrived: short(bot.entity.position), ...(me.instead ? { note: 'o ponto que você deu é um bloco sólido: fui para o lugar livre mais perto dele' } : {}), ...(me.by_boat ? { by_boat: me.by_boat } : {}), ...(me.swimming ? { swimming: me.swimming } : {}) }; }, script, 10 * 60 * 1000);
   },
   async follow({ name }) {
@@ -5763,7 +5873,7 @@ const ops = {
   },
   // `order`: a player said it. On her own she does not call off the way to her grave.
   async stop({ order } = {}) {
-    if (fetching() && !order) throw new Error('você está buscando a sua lápide, com tudo o que era seu: isso vem antes, com ou sem armadura. Use wait');
+    if (fetching() && !order) throw new Error(busyWith());
     if (fetching()) for (const g of mine.graves) g.next = Math.max(g.next, Date.now() + 5 * 60000); await halt();
     return { stopped: true };
   },
@@ -6159,7 +6269,8 @@ const ops = {
       const up = bot.entity.position.y;
       const ground = NATURAL.has(name) && first.boundingBox === 'block' && !/^(cactus|bamboo|melon|pumpkin|ancient_debris)$/.test(name);
       // Of the ground, only bumps and slopes, and away from where the two of them live: never a hole.
-      const leavesHole = (p) => ground && crust(p) && (ringed([p]) > 0.5 || inVillage(p));
+      const cellar = (p) => underHome(p) || (inVillage(p) && p.y > (mine.homes.casa?.y ?? 64) - 10);  // under a floor too, of anyone's
+      const leavesHole = (p) => ground && (cellar(p) || (crust(p) && (ringed([p]) > 0.5 || inVillage(p))));
       const down = rock && goal >= 4 && (!mine.pit || up > mine.pit.y - 5) && await intoMine(me).catch(() => { check(me); return false; });
       const low = down ? Math.floor(bot.entity.position.y) : -Infinity;  // the walls, never the floor of her own way
       let got = 0;
@@ -6533,6 +6644,18 @@ const ops = {
       return { harvested: sum('harvested'), ...(sum('replanted') ? { replanted: sum('replanted') } : {}), farms: all.length, ...(bare.length ? { bare_spots: bare.join('; ') } : {}), still_growing: all.reduce((n, r) => Math.max(n, r.still_growing || 0), 0), note: sum('harvested') ? 'replantei o que deu' : all.map((r) => r.note || r.problem).find(Boolean) };
     }, script);
   },
+  // The other AI's call, never a tool of the model: her body goes along at once, and nothing but an order to stop takes it off.
+  async escort({ name }) {
+    if (!bot.players[name]) throw new Error(`${plain(name)} não está no jogo`);
+    if (fetching()) {
+      if (job.name === 'ajudar' || job.left) return { busy: job.name };
+      await halt(`parei para ir junto com ${plain(name)}`);  // still getting ready for her own: his call comes first, or each would wait for the other
+    }
+    send({ event: 'auto', name: 'ajudar' });
+    run('ajudar', (me) => helpOut(name, me), null, 40 * 60 * 1000, `parei para ir junto com ${plain(name)}`, true).then((r) => { if (!r.running) send({ event: 'job', name: 'ajudar', result: r }); }, (e) => send({ event: 'job', name: 'ajudar', result: { ok: false, error: e.message } }));
+    return { coming: true };
+  },
+  escort_end() { escortOver = true; return {}; },
   async open_grave() { return run('lápide', async (me) => ({ ...(await openGrave(me)), inventory: ops.inventory().items })); },
   async craft({ item, count: want }, script) {
     const name = plain(item);
@@ -6666,7 +6789,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   try {
     if (!Object.hasOwn(ops, m.op)) throw new Error('não existe');
     if (!ready) throw new Error('você não está no jogo agora');
-    if (fetching() && !PASSIVE.has(m.op)) throw new Error('você está buscando a sua lápide sozinha, isso vem antes: use wait');
+    if (fetching() && !PASSIVE.has(m.op)) throw new Error(busyWith());
     const call = `${m.op} ${JSON.stringify(m.args || {})}`;
     if (doing && doing.job === job && !job.done && !job.cancelled && doing.call === call) out = { ok: true, running: true, progress: job.progress, note: 'já está fazendo exatamente isso, e continua de onde está: use wait, ou termine a resposta' };
     else {

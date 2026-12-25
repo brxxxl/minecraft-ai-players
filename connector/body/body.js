@@ -572,6 +572,7 @@ function buried(p = bot.entity.position.floored()) {
 // Down in the mine, or in a cave by it.
 function below(p = bot.entity.position.floored()) {
   const m = mine.pit;
+  if (inAnnex(p)) return false;  // her cellar is home, not the mine
   if (!m || m.dimension !== plain(bot.game.dimension) || p.y > m.y - 4 || Math.hypot(m.x - p.x, m.z - p.z) > 160) return false;
   const dug = [`${m.x},${m.y},${m.z}`, ...(m.bottom ? [key(m.bottom)] : []), ...(m.path || []).flatMap((s) => [s.from, s.to])].map((s) => s.split(',').map(Number));
   if (!dug.some(([x, , z]) => Math.hypot(x - p.x, z - p.z) < 32)) return false;
@@ -2603,6 +2604,8 @@ Object.assign(MODELS, {
     draw: room(({ set, ring }) => { ring(1, 1, 5, 5, 1, 1, 'B'); set(3, 1, 5, ' '); set(3, 1, 3, 'E'); for (const [x, z] of [[1, 1], [5, 1], [1, 5], [5, 5]]) set(x, 2, z, 'i'); for (const [x, z] of [[0, 3], [6, 3], [3, 0]]) set(x, 4, z, 'L'); }) },
   oficina: { about: `oficina com bancadas, bigorna, rebolo e fornalhas de fundição. ${MODULE}`, legend: { ...ROOM, W: 'crafting_table', A: 'anvil', R: 'grindstone', X: 'stonecutter', M: 'smithing_table', F: 'furnace', B: 'blast_furnace', C: 'chest' }, size: [7, 7, 5],
     draw: room(({ set }) => { set(1, 1, 1, 'B'); set(2, 1, 1, 'F'); set(3, 1, 1, 'F'); set(5, 1, 1, 'C'); set(1, 1, 3, 'W'); set(1, 1, 4, 'M'); set(5, 1, 3, 'A'); set(5, 1, 4, 'X'); set(5, 1, 5, 'R'); set(1, 1, 5, 'P'); set(1, 2, 5, 'i'); }) },
+  fornalhas: { about: `sala de fornalhas: alto-forno para minério, defumador para comida, duas fornalhas, bancada, baú e barris para carvão. Fica ótima no porão (floor 0). ${MODULE}`, legend: { ...ROOM, B: 'blast_furnace', M: 'smoker', F: 'furnace', A: 'barrel', W: 'crafting_table', C: 'chest', K: 'smooth_stone' }, size: [7, 7, 5],
+    draw: room(({ set }) => { set(1, 1, 1, 'A'); set(2, 1, 1, 'F'); set(3, 1, 1, 'B'); set(4, 1, 1, 'F'); set(5, 1, 1, 'A'); set(1, 1, 3, 'M'); set(5, 1, 3, 'W'); set(1, 1, 4, 'A'); set(5, 1, 4, 'C'); for (const x of [1, 5]) { set(x, 1, 5, 'K'); set(x, 2, 5, 'i'); } }, '') },
   deposito: { about: `depósito com três paredes de barril em dois andares, um tipo de coisa em cada coluna. ${MODULE}`, legend: { ...ROOM, B: 'barrel', L: 'sea_lantern' }, size: [7, 7, 5],
     draw: room(({ set, box }) => { box(1, 1, 1, 5, 2, 1, 'B'); box(1, 1, 2, 1, 2, 4, 'B'); box(5, 1, 2, 5, 2, 4, 'B'); set(3, 4, 3, 'L'); set(1, 1, 5, 'P'); set(1, 2, 5, 'i'); }, '') },
   pocoes: { about: `sala de poções com suportes, caldeirões e fungo do Nether em canteiro. ${MODULE}`, legend: { ...ROOM, Q: 'brewing_stand', A: 'cauldron', B: 'barrel', N: 'soul_sand', K: 'smooth_stone', C: 'chest' }, size: [7, 7, 5],
@@ -2630,7 +2633,7 @@ function showModel(kind) {
 }
 
 // ---- remodelling: the 7x7 rooms of the models put in her house, inside a storey it has or as a new room against a wall ----
-const ROOMS = ['quarto', 'cozinha', 'sala', 'encantamento', 'oficina', 'deposito', 'pocoes'];
+const ROOMS = ['quarto', 'cozinha', 'sala', 'encantamento', 'oficina', 'fornalhas', 'deposito', 'pocoes'];
 const SPREADS = /_carpet$|_slab$|^(barrel|smooth_stone|cobblestone|bookshelf|bricks|netherrack)$/;  // what fills the wider room; the rest stays one of each
 const KEEPS = /chest$|^barrel$|furnace$|^smoker$|_bed$|^brewing_stand$/;  // never broken with something inside
 const CHEAPER = { stone_bricks: ['cobblestone'], smooth_stone: ['cobblestone'], glass_pane: ['glass', '_planks'], lantern: ['torch'], bricks: ['cobblestone'], sea_lantern: ['glowstone', '_planks'], soul_sand: ['dirt'] };
@@ -2641,7 +2644,7 @@ function annexBox(r) {
   const [p, q] = [spotOf(r, -3, 0, 1), spotOf(r, 3, 0, 6)];
   return { x1: Math.min(p.x, q.x), x2: Math.max(p.x, q.x), z1: Math.min(p.z, q.z), z2: Math.max(p.z, q.z), y1: r.y, y2: r.y + 4 };
 }
-const annexes = () => (mine.rooms || []).filter((r) => r.side).map(annexBox);
+const annexes = () => (mine.rooms || []).filter((r) => r.side || r.box).map((r) => r.box || annexBox(r));  // the cellar is one of them, under the house
 const inAnnex = (p, m = 0) => plain(bot.game.dimension) === 'overworld' && annexes().some((b) => p.x >= b.x1 - m && p.x <= b.x2 + m && p.z >= b.z1 - m && p.z <= b.z2 + m && p.y >= b.y1 - 2 && p.y <= b.y2 + 3);
 
 // What holds a room up where the ground falls away: a stone footing all around over a small gap, columns down to the ground over a deep one.
@@ -2711,7 +2714,7 @@ function drawRoom(r, h) {
     return { shell, inside };
   }
   // Seen from the way in, stretched to the storey: the corners and walls stay at the walls. The enchanting table needs its shelves two blocks off, so that one is not.
-  const y0 = r.floor === 1 ? h.floor : h.slabs[r.floor - 2];
+  const y0 = storeyOf(r, h);
   const [cx, cz] = [(h.x1 + h.x2) >> 1, (h.z1 + h.z2) >> 1];
   const [ax, az] = [(h.x2 - h.x1 - 2) >> 1, (h.z2 - h.z1 - 2) >> 1];
   const [wide, deep] = h.out[0] ? [az, ax] : [ax, az];
@@ -2738,6 +2741,18 @@ const needOf = (list) => list.filter((k) => k.want && !fits(k)).reduce((o, k) =>
 async function gatherFor(need, me) {
   if (bot.game.gameMode === 'creative') return {};
   const left = await stock(need, me);
+  if (left.blast_furnace) { await bring({ smooth_stone: 3 }, me); await smoothStone(3, me).catch(() => check(me)); }
+  // The small wood these take, made first: recipes are not worked out by themselves two steps down.
+  const wood = (bot.inventory.items().find((i) => /_(log|planks)$/.test(i.name))?.name || myChests(64).flatMap((c) => Object.keys(c.known?.items || {})).find((n) => /_(log|planks)$/.test(n)) || 'oak_log').replace(/_(log|planks)$/, '');
+  const sticks = left.ladder ? Math.ceil(left.ladder / 3) * 7 : 0;
+  const slabs = (left.barrel || 0) * 2;
+  const boards = (left.barrel || 0) * 6 + (left.chest || 0) * 8 + (left.crafting_table || 0) * 4 + Math.ceil(sticks / 4) * 2 + Math.ceil(slabs / 6) * 3;
+  if (boards) {
+    await stock({ [`${wood}_planks`]: boards + (need[`${wood}_planks`] || 0) }, me);
+    if (count('stick') < sticks) await ops.craft({ item: 'stick', count: sticks - count('stick') }, me).catch(() => check(me));
+    if (count(`${wood}_slab`) < slabs) await ops.craft({ item: `${wood}_slab`, count: slabs - count(`${wood}_slab`) }, me).catch(() => check(me));
+  }
+  for (const n of ['blast_furnace', 'smoker']) if (left[n]) await ops.craft({ item: 'furnace', count: left[n] }, me).catch(() => check(me));
   for (const [n, k] of Object.entries(left)) {
     if (/_(planks|log)$|cobblestone/.test(n)) continue;
     for (let i = 0; i < 2 && count(n) < need[n]; i++) {
@@ -2753,8 +2768,220 @@ async function emptied(p, me) {  // true when nothing of hers is in it
 }
 const asLeft = (k) => fits(k) || (!k.want && bot.blockAt(k.p)?.boundingBox === 'empty') || (!k.want && FURNITURE.test(bot.blockAt(k.p)?.name || ''));
 
+// ---- the cellar: a storey under the house, as wide as it, down a ladder from the inside. The holes left around it are filled with dirt. ----
+const CELLAR = 4;  // from the floor of the house to that of the cellar
+const storeyOf = (r, h) => (r.floor === 0 ? h.floor - CELLAR : r.floor === 1 ? h.floor : h.slabs[r.floor - 2]);
+function hatchOf(h) {
+  const at = (x, z, k = 1) => bot.blockAt(new Vec3(x, h.floor + k, z));
+  const corners = [h.x1 + 1, h.x2 - 1].flatMap((x) => [h.z1 + 1, h.z2 - 1].map((z) => ({ x, z })));
+  const way = doorway(h.door, h.out, 3);
+  return corners.find((c) => at(c.x, c.z)?.name === 'ladder')
+    || corners.filter((c) => [1, 2].every((k) => at(c.x, c.z, k)?.boundingBox === 'empty') && !way.some((w) => w.x === c.x && w.z === c.z)).sort((a, b) => Math.hypot(b.x - h.door.x, b.z - h.door.z) - Math.hypot(a.x - h.door.x, a.z - h.door.z))[0];
+}
+// What is hollow right around it, under the level of the house, and the trench along its walls.
+function hollows(h) {
+  const list = [];
+  for (let x = h.x1 - 3; x <= h.x2 + 3; x++) for (let z = h.z1 - 3; z <= h.z2 + 3; z++) {
+    const [dx, dz] = [Math.max(h.x1 - x, 0, x - h.x2), Math.max(h.z1 - z, 0, z - h.z2)];
+    const off = Math.max(dx, dz);
+    if (!off) continue;
+    const top = solid(bot.blockAt(new Vec3(x, h.floor, z)));
+    const beyond = [[x + Math.sign(x < h.x1 ? -dx : dx), z], [x, z + Math.sign(z < h.z1 ? -dz : dz)]].filter(([a, b]) => a !== x || b !== z).some(([a, b]) => solid(bot.blockAt(new Vec3(a, h.floor, b))));
+    for (let y = h.floor - CELLAR + 1; y <= h.floor; y++) {
+      const p = new Vec3(x, y, z);
+      if (!/^(air|cave_air|void_air|short_grass|tall_grass|fern)$/.test(bot.blockAt(p)?.name || '')) continue;
+      if (off > 1 ? y === h.floor || !top : !top && !beyond) continue;
+      if (nextDoor(p) || farmsHere().some((f) => inFarm(p, f, 1)) || (mine.rooms || []).some((q) => { if (!q.side) return false; const b = annexBox(q); return x >= b.x1 && x <= b.x2 && z >= b.z1 && z <= b.z2; })) continue;
+      list.push({ p, off });
+    }
+  }
+  return list.sort((a, b) => b.off - a.off || a.p.y - b.p.y);
+}
+// Dirt from slopes out of the village: none is taken near the houses.
+async function dirtFor(n, h, me) {
+  if (count('dirt') >= n || bot.game.gameMode === 'creative') return;
+  const [cx, cz] = [(h.x1 + h.x2) >> 1, (h.z1 + h.z2) >> 1];
+  const [nx, nz] = NEIGHBOR[0] ? [(NEIGHBOR[0][0] + NEIGHBOR[0][2]) / 2 - cx, (NEIGHBOR[0][1] + NEIGHBOR[0][3]) / 2 - cz] : [0, 0];
+  const ways = [null, [1, 0], [-1, 0], [0, 1], [0, -1]].sort((a, b) => (a ? a[0] * nx + a[1] * nz : -Infinity) - (b ? b[0] * nx + b[1] * nz : -Infinity));  // here first, then away from the neighbour
+  for (const w of ways) {
+    if (night()) return;
+    if (w) { me.progress = `porão: indo buscar terra longe das casas, ${count('dirt')}/${n}`; await travel(cx + w[0] * 70, null, cz + w[1] * 70, me).catch(() => check(me)); }
+    for (let was = -1; count('dirt') < n && count('dirt') > was;) {
+      was = count('dirt');
+      me.progress = `porão: juntando terra, ${was}/${n}`;
+      await ops.collect({ block: 'dirt', count: Math.min(64, n - was) }, me).catch(() => check(me));
+    }
+    if (count('dirt') >= n) return;
+  }
+}
+// The walls of a cellar are her own drawing: each one whole, or parted in sectors, every sector one unbroken shape of one block.
+const RING = ['norte', 'leste', 'sul', 'oeste'];  // from the inside, turning right: the end of one is the start of the next
+function wallCells(h) {
+  const row = (from, to) => Array.from({ length: Math.abs(to - from) + 1 }, (_, i) => from + Math.sign(to - from) * i);
+  return { norte: row(h.x1 + 1, h.x2 - 1).map((x) => [x, h.z1]), leste: row(h.z1 + 1, h.z2 - 1).map((z) => [h.x2, z]), sul: row(h.x2 - 1, h.x1 + 1).map((x) => [x, h.z2]), oeste: row(h.z2 - 1, h.z1 + 1).map((z) => [h.x1, z]) };
+}
+function readWalls(walls, legend, h) {
+  const along = wallCells(h);
+  const names = {};
+  for (const { letter, block } of Array.isArray(legend) ? legend : []) {
+    const b = bot.registry.blocksByName[plain(block)];
+    if (!b || b.boundingBox !== 'block' || FURNITURE.test(b.name) || /^(sand|red_sand|gravel)$|_powder$|_(slab|stairs|wall|door|trapdoor|pane|leaves)$/.test(b.name)) throw new Error(`legend: ${plain(block)} não serve de parede, use um bloco inteiro`);
+    names[String(letter)] = b.name;
+  }
+  const grid = [[], [], []];  // top to bottom, all four walls in a row
+  for (const side of RING) {
+    const w = along[side].length;
+    let rows = (Array.isArray(walls) ? walls : []).find((k) => plainly(k?.side) === side)?.rows;
+    if (typeof rows === 'string') rows = [rows];
+    if (!Array.isArray(rows)) throw new Error(`falta a parede ${side}`);
+    if (rows.length === 1 && [...rows[0]].length === 1) rows = [0, 1, 2].map(() => rows[0].repeat(w));
+    if (rows.length !== 3 || rows.some((q) => [...q].length !== w)) throw new Error(`a parede ${side} tem 3 linhas (de cima para baixo) de ${w} letras, ou uma letra só para ela inteira`);
+    rows.forEach((q, i) => { for (const c of q) { if (!names[c]) throw new Error(`a letra ${c} não está na legend`); grid[i].push(names[c]); } });
+  }
+  const long = grid[0].length;
+  const seen = new Set();
+  for (let i = 0; i < 3; i++) for (let k = 0; k < long; k++) {
+    if (seen.has(`${i},${k}`)) continue;
+    const next = [[i, k]];
+    seen.add(`${i},${k}`);
+    let n = 0;
+    while (next.length) {
+      const [a, b] = next.pop();
+      n++;
+      for (const [c, d] of [[a - 1, b], [a + 1, b], [a, (b + 1) % long], [a, (b + long - 1) % long]]) if (grid[c]?.[d] === grid[i][k] && !seen.has(`${c},${d}`)) { seen.add(`${c},${d}`); next.push([c, d]); }
+    }
+    if (n < 2) throw new Error(`${grid[i][k]} solto na parede ${RING.find((s, j) => k < RING.slice(0, j + 1).reduce((m, q) => m + along[q].length, 0))}: cada setor é uma forma contínua, de blocos encostados pelos lados, não blocos espalhados`);
+  }
+  const out = {};
+  RING.flatMap((s) => along[s]).forEach(([x, z], k) => { for (let i = 0; i < 3; i++) out[`${x},${h.floor - 1 - i},${z}`] = grid[i][k]; });
+  return out;
+}
+function askWalls(h) {
+  const along = wallCells(h);
+  const have = {};
+  for (const [n, k] of [...bot.inventory.items().map((i) => [i.name, i.count]), ...myChests(64).flatMap((c) => Object.entries(c.known?.items || {}))]) if (/stone|andesite|diorite|granite|tuff|deepslate|brick|_planks$|_log$|calcite|basalt|quartz_block|terracotta|concrete$/.test(n) && !/_(slab|stairs|wall|pickaxe|axe|sword|shovel|hoe)$|redstone|ore$/.test(n)) have[n] = (have[n] || 0) + k;
+  throw new Error(`o desenho das paredes do porão é seu: chame de novo com walls (norte, leste, sul e oeste, vistas de dentro, da esquerda para a direita: 3 linhas de cima para baixo, com ${along.norte.length} letras no norte e no sul e ${along.leste.length} no leste e no oeste; uma letra só = parede inteira) e legend. Parede é inteira ou dividida em setores, cada setor uma forma contínua de um bloco só. Pedras diferentes combinam, cruas ou polidas (4 fazem 4). Você tem: ${Object.entries(have).map(([n, k]) => `${k} ${n}`).join(', ')}`);
+}
+async function digCellar(r, h, me) {
+  const y0 = storeyOf(r, h);
+  const cells_ = (list, from, to) => list.flatMap(([x, z]) => Array.from({ length: to - from + 1 }, (_, i) => new Vec3(x, from + i, z)));
+  const inner = cells_(h.inner, y0 + 1, y0 + 3);
+  const walls = cells_(h.edge, y0 + 1, y0 + 3);
+  const base = cells_(h.inner, y0, y0);
+  const name = (p) => bot.blockAt(p)?.name || '';
+  const wanted = (p) => r.walls[key(p)];
+  if (!r.hatch) {
+    for (const p of [...inner, ...walls, ...base]) {
+      const b = bot.blockAt(p);
+      if (/^(water|lava)$/.test(b?.name || '')) throw new Error(`tem ${b.name} embaixo da casa, em ${key(p)}: aí não dá porão`);
+      if (b && b.boundingBox !== 'empty' && !NATURAL.has(b.name) && !/_ore$/.test(b.name) && !owns(b)) throw new Error(`tem ${b.name} embaixo da casa, em ${key(p)}: tire antes`);
+    }
+    const ring = cells_([...h.edge.map(([x, z]) => [x + (x === h.x1 ? -1 : x === h.x2 ? 1 : 0), z + (z === h.z1 ? -1 : z === h.z2 ? 1 : 0)])], h.floor - 1, h.floor - 1);
+    if (ring.filter((p) => !solid(bot.blockAt(p)) && !solid(bot.blockAt(p.offset(0, 1, 0)))).length > ring.length * 0.4) throw new Error('o terreno cai demais em volta da casa: o porão ficaria de fora. Use side');
+    const hatch = hatchOf(h);
+    if (!hatch) throw new Error('os quatro cantos do térreo estão ocupados: libere um para a escada do porão');
+    const have = (n) => count(n) + inChests(n, 64);
+    r.stone = ['stone_bricks', 'cobblestone', 'cobbled_deepslate'].find((n) => have(n) >= base.length) || 'cobblestone';
+    r.box = { x1: h.x1, x2: h.x2, z1: h.z1, z2: h.z2, y1: y0, y2: h.floor };
+    r.hatch = hatch;
+    save();
+  }
+  const col = (y) => new Vec3(r.hatch.x, y, r.hatch.z);
+  const against = r.hatch.x === h.x1 + 1 ? 'west' : 'east';
+  const back = (y) => col(y).plus(SIDES[against]);
+  const steps = [h.floor, y0 + 3, y0 + 2, y0 + 1];
+  const unseen = (p) => ((p.x === h.x1 || p.x === h.x2) && (p.z === h.z1 || p.z === h.z2)) || p.equals(back(p.y));  // the corners, and what is behind the ladder
+  const undone = () => ({ inner: inner.filter((p) => solid(bot.blockAt(p)) && !FURNITURE.test(name(p)) && !(owns(bot.blockAt(p)) && !NATURAL.has(name(p)))), walls: walls.filter((p) => name(p) !== wanted(p) && !(unseen(p) && solid(bot.blockAt(p)))), base: base.filter((p) => !(solid(bot.blockAt(p)) && /stone|slate|andesite|diorite|granite|tuff/.test(name(p)))), ladder: steps.filter((y) => name(col(y)) !== 'ladder') });
+  let left = undone();
+  let around = hollows(h);
+  if (![left.inner, left.walls, left.base, left.ladder, around].some((l) => l.length)) return null;
+  me.limit += 25 * 60000;
+  me.progress = 'porão: juntando material';
+  if (bot.inventory.emptySlotCount() < 8) await ops.store({}, me).catch(() => check(me));
+  const need = left.ladder.length ? { ladder: left.ladder.length } : {};
+  for (const n of [...left.walls.map((p) => wanted(p) || r.stone), ...left.base.map(() => r.stone)]) need[n] = (need[n] || 0) + 1;
+  const lack = await gatherFor(need, me);
+  if (Object.keys(lack).length) return { still_need: lack };
+  await bring({ dirt: around.length }, me);
+  await dirtFor(around.length, h, me);
+  const inside = new Vec3((h.x1 + h.x2) >> 1, h.floor + 1, (h.z1 + h.z2) >> 1);
+  if (inside.distanceTo(bot.entity.position) > 24) await travel(inside.x, inside.y, inside.z, me);
+  let why = '';
+  const each = async (what, list, act) => {
+    for (let pass = 0; pass < 3; pass++) {
+      const todo = list();
+      if (!todo.length) return;
+      for (const [i, p] of todo.entries()) {
+        check(me);
+        me.progress = `porão: ${what} ${i}/${todo.length}`;
+        try { await act(p); } catch (e) { check(me); why = `${what}: ${e.message}`; }
+        if (i % 20 === 19) await pickUp(6, me).catch(() => check(me));
+      }
+    }
+  };
+  const put = async (p, want) => {
+    const b = bot.blockAt(p);
+    if (b && b.name === want) return;
+    if (solid(b)) await dig(b);
+    if (!count(want)) throw new Error(`acabou ${want}`);
+    await place(want, p);
+  };
+  const rung = async (y) => {
+    if (name(col(y)) === 'ladder') return;
+    if (y < h.floor && !solid(bot.blockAt(back(y)))) await put(back(y), r.stone);
+    if (solid(bot.blockAt(col(y)))) await dig(bot.blockAt(col(y)));
+    await place('ladder', col(y), against);
+  };
+  // The way down first. Over solid ground the ladder goes in from above; over a hollow she drops in and puts it up from there.
+  if (left.ladder.length) {
+    me.progress = 'porão: abrindo a descida';
+    if (bot.entity.position.y > h.floor + 0.5) await walk(new goals.GoalNear(r.hatch.x, h.floor + 1, r.hatch.z, 2), 30000).catch(() => check(me));
+    for (const y of steps.slice(0, 3)) if (solid(bot.blockAt(col(y)))) await dig(bot.blockAt(col(y)));
+    if (steps.slice(1, 3).every((y) => solid(bot.blockAt(back(y))))) for (const y of steps.slice(0, 3)) await rung(y);
+    else {
+      await walk(new goals.GoalNear(r.hatch.x, y0 + 2, r.hatch.z, 1), 30000);
+      for (const y of [y0 + 2, y0 + 3, h.floor]) await rung(y);
+    }
+  }
+  const away = (p) => Math.hypot(p.x - r.hatch.x, p.z - r.hatch.z);
+  const fill = () => each('terra em volta', () => (count('dirt') ? hollows(h).map((k) => k.p) : []), async (p) => { await put(p, 'dirt'); disown(p); });
+  await fill();
+  await each('cavando', () => undone().inner.sort((a, b) => (a.y === y0 + 1) - (b.y === y0 + 1) || away(a) - away(b) || b.y - a.y), (p) => dig(bot.blockAt(p)));
+  await pickUp(8, me).catch(() => check(me));
+  await fill();  // with the dirt that came out
+  around = hollows(h).filter((k) => k.p.y < h.floor);  // the trench on top can be closed from the outside, at any time
+  if (around.length && undone().walls.length) return { problem: `falta fechar o oco em volta com terra, e isso vem antes das paredes${why ? ` (${why})` : ''}`, still_need: { dirt: Math.max(0, around.length - count('dirt')) } };
+  await each('paredes', () => undone().walls.sort((a, b) => a.y - b.y || away(a) - away(b)), (p) => put(p, wanted(p) || r.stone));
+  await each('piso', () => undone().base.sort((a, b) => away(b) - away(a)), (p) => put(p, r.stone));
+  await each('limpando', () => undone().inner, (p) => dig(bot.blockAt(p)));  // steps of hers left there
+  for (const y of [y0 + 1, y0 + 2, y0 + 3, h.floor]) await rung(y).catch((e) => { check(me); why = `escada: ${e.message}`; });
+  const midZ = (h.z1 + h.z2) >> 1;
+  for (const [x, side] of [[h.x1 + 1, 'west'], [h.x2 - 1, 'east']]) if (count('torch') && name(new Vec3(x, y0 + 3, midZ)).endsWith('air')) await place('torch', new Vec3(x, y0 + 3, midZ), side).catch(() => check(me));
+  await pickUp(8, me).catch(() => check(me));
+  why = '';
+  if (hollows(h).length) await fill();
+  left = undone();
+  around = hollows(h);
+  const n = left.inner.length + left.walls.length + left.base.length + left.ladder.length;
+  if (!n && !around.length) return null;
+  return { cellar: { dig: left.inner.length, walls: left.walls.length, floor: left.base.length, ladder: left.ladder.length, dirt_around: around.length }, ...(around.length > count('dirt') ? { still_need: { dirt: around.length - count('dirt') } } : {}), ...(why ? { problem: why } : {}) };
+}
+// A blast furnace takes smooth stone, which is stone burnt twice.
+async function smoothStone(n, me) {
+  const fire = bot.findBlock({ matching: bot.registry.blocksByName.furnace.id, maxDistance: 32 });
+  if (!fire) return;
+  for (const [item, made] of [['cobblestone', 'stone'], ['stone', 'smooth_stone']]) {
+    const k = Math.min(3, n - count('smooth_stone') - (made === 'stone' ? count('stone') : 0));
+    if (k <= 0) continue;
+    await bring({ [item]: k, coal: 1 }, me);
+    const fuel = ['coal', 'charcoal'].find((f) => count(f)) || planks();
+    if (count(item) && fuel) { me.progress = `assando ${item} para o alto-forno`; await ops.smelt({ ...short(fire.position), item, fuel, count: k }, me); }
+  }
+}
+
 async function workRoom(r, h, me) {
   r.at = Date.now();
+  if (r.floor === 0) { const w = await digCellar(r, h, me); if (w) return { finished: false, ...w, note: 'chame remodel sem nada: continua daqui' }; }
   const plan = drawRoom(r, h);
   const inner = new Set(plan.inside.map((k) => key(k.p)));
   const good = (k) => asLeft(k) || (!!k.want && !openFaces(k.p).length) || (!k.want && inner.has(key(k.p)) && !NATURAL.has(bot.blockAt(k.p)?.name));
@@ -2816,14 +3043,14 @@ async function workRoom(r, h, me) {
   const need = needOf(open);
   me.progress = `${r.kind}: móveis`;
   const lack = await gatherFor(need, me);
-  const c = r.side ? spotOf(r, 0, 1, 2) : new Vec3((h.x1 + h.x2) >> 1, (r.floor === 1 ? h.floor : h.slabs[r.floor - 2]) + 1, (h.z1 + h.z2) >> 1);
+  const c = r.side ? spotOf(r, 0, 1, 2) : new Vec3((h.x1 + h.x2) >> 1, storeyOf(r, h) + 1, (h.z1 + h.z2) >> 1);
   if (c.distanceTo(bot.entity.position) > 30) await travel(c.x, c.y, c.z, me).catch(() => check(me));
   await walk(new goals.GoalNear(c.x, c.y, c.z, 1), 30000).catch(() => check(me));
   const lent = await lend(Object.keys(need));
   let why = '';
   try {
     // The far side first, so that she does not wall herself in, and what stands on something after it.
-    const from = r.side ? spotOf(r, 0, 1, 0) : h.door;
+    const from = r.side ? spotOf(r, 0, 1, 0) : r.hatch ? new Vec3(r.hatch.x, h.floor - 3, r.hatch.z) : h.door;
     for (let pass = 0; pass < 3; pass++) for (const k of open.filter((q) => !fits(q)).sort((a, b) => a.p.y - b.p.y || b.p.distanceTo(from) - a.p.distanceTo(from))) {
       check(me);
       if (!count(k.want) || !solid(bot.blockAt(k.p.offset(0, -1, 0)))) continue;
@@ -2840,7 +3067,7 @@ async function workRoom(r, h, me) {
     ...(r.side && !r.door ? { door: 'a passagem ficou sem porta: junte 6 tábuas e chame add_door nela' } : {}),
     note: r.done ? (r.kind === 'quarto' ? 'pronto: a cama vai com home_bed' : 'cômodo pronto') : 'dá para usar assim; com o que falta, chame remodel sem nada e ela completa' };
 }
-const whereRoom = (r) => (r.side ? `anexo no lado ${r.side}${r.step > 1 ? `, o ${r.step}º para fora` : ''}` : `andar ${r.floor}`);
+const whereRoom = (r) => (r.floor === 0 ? 'porão, embaixo da casa' : r.side ? `anexo no lado ${r.side}${r.step > 1 ? `, o ${r.step}º para fora` : ''}` : `andar ${r.floor}`);
 
 // A door of hers that is not the way in of the house: between two rooms, or a second one to the outside. Kept apart, or the house would be measured from it.
 const extraDoor = (p) => [0, 1].some((k) => (mine.doors || []).includes(spot(p.offset(0, -k, 0))));
@@ -2905,7 +3132,7 @@ function sideOf(side) {
   return out;
 }
 
-async function remodel({ room: want, floor, side }, me) {
+async function remodel({ room: want, floor, side, walls, legend }, me) {
   const h = await goHome(me);
   if (!h) throw new Error('não acho a sua casa: vá até ela');
   if (mine.move) throw new Error('mudança em andamento: termine a casa nova antes');
@@ -2915,7 +3142,7 @@ async function remodel({ room: want, floor, side }, me) {
   if (!kind) {
     const r = here.filter((q) => !q.done).sort((a, b) => (b.at || 0) - (a.at || 0))[0];  // the one she was at
     if (r) return workRoom(r, h, me);
-    return { rooms: here.map((q) => `${q.kind}: ${whereRoom(q)}`), storeys: h.storeys, kinds: ROOMS, note: 'diga room, e floor (1 é o térreo) para montar num andar ou side (norte, sul, leste, oeste) para fazer um cômodo novo encostado na casa' };
+    return { rooms: here.map((q) => `${q.kind}: ${whereRoom(q)}`), storeys: h.storeys, kinds: ROOMS, note: 'diga room, e floor (1 é o térreo, 0 é o porão, cavado embaixo da casa) para montar num andar ou side (norte, sul, leste, oeste) para fazer um cômodo novo encostado na casa' };
   }
   if (!ROOMS.includes(kind)) throw new Error(`room: ${ROOMS.join(', ')}`);
   let r;
@@ -2948,15 +3175,18 @@ async function remodel({ room: want, floor, side }, me) {
       mine.rooms.push(r);
     }
   } else {
-    const n = Math.floor(clamp(floor, 1, h.storeys, [1, 2, 3].find((k) => k <= h.storeys && !here.some((q) => q.floor === k)) || 1));
+    const n = floor !== undefined && floor !== null && Number(floor) <= 0 ? 0 : Math.floor(clamp(floor, 1, h.storeys, [1, 2, 3].find((k) => k <= h.storeys && !here.some((q) => q.floor === k)) || 1));
     if (Math.min(h.x2 - h.x1, h.z2 - h.z1) < 6) throw new Error('a casa é pequena para um cômodo dentro: use side, ou move_house');
     const was = here.find((q) => q.floor === n);
+    const drawn = n === 0 && walls ? readWalls(walls, legend, h) : n === 0 && !was?.walls ? askWalls(h) : null;
     if (was && was.kind === kind) r = was;
     else {
       r = { house: key(h.door), kind, floor: n, old: was ? [...(was.old || []), ...(was.cells || [])] : [], of: materials(kind, h).of };
+      for (const k of n === 0 && was ? ['box', 'hatch', 'stone', 'walls'] : []) r[k] = was[k];  // the hole stays, only the room in it is another
       mine.rooms = mine.rooms.filter((q) => q !== was);
       mine.rooms.push(r);
     }
+    if (drawn) { r.walls = drawn; r.done = false; }
   }
   save();
   return workRoom(r, h, me);
@@ -4835,6 +5065,10 @@ const DAILY = {
       const { shell } = drawRoom(r, h);
       if (shell.some((k) => k.want && !fits(k) && openFaces(k.p).length)) { const w = await workRoom(r, h, me).catch((e) => { check(me); return { problem: e.message }; }); did.push(`${r.kind}: ${w.problem || (w.still_need ? `falta ${JSON.stringify(w.still_need)}` : 'fechado')}`); }
     }
+    for (const r of mine.move ? [] : roomsOf(h).filter((q) => q.floor === 0 && !q.done)) {  // a cellar begun is dug to the end
+      const w = await workRoom(r, h, me).catch((e) => { check(me); return { problem: e.message }; });
+      did.push(`porão: ${w.finished ? 'pronto' : w.problem || (w.still_need ? `falta ${JSON.stringify(w.still_need)}` : 'continua amanhã')}`);
+    }
     // The other houses around: closed up again if something is missing.
     for (const k of mine.move ? [] : mine.houses.filter((q) => q !== mine.home && q.roofed && away2(q) <= NEARBY)) {
       try {
@@ -5307,6 +5541,13 @@ function downLadders(me) {
     me.setControlState('jump', false);
     me.setControlState('sprint', false);
     if (Math.hypot(Math.floor(at.x) + 0.5 - at.x, Math.floor(at.z) + 0.5 - at.z) < 0.15) me.setControlState('forward', false);
+    // On top of the last rung she stands on its thin edge and never falls in: a step off it, away from the wall it hangs on.
+    const rung = me.entity.onGround && me.blockAt(at.floored().offset(0, -1, 0));
+    const f = rung && rung.name === 'ladder' && Math.abs(at.y - Math.round(at.y)) < 0.01 && FACING[rung.getProperties().facing];
+    if (!f) return;
+    const to = [Math.floor(at.x) + 0.5 + f[0] * 0.1, Math.floor(at.z) + 0.5 + f[1] * 0.1];
+    at.x += Math.max(-0.1, Math.min(0.1, to[0] - at.x));
+    at.z += Math.max(-0.1, Math.min(0.1, to[1] - at.z));
   });
 }
 

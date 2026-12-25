@@ -230,12 +230,15 @@ ACT_TOOLS = [
      "Vale para bloco vanilla e máquina do Slimefun. against escolhe em que vizinho apoiar (hopper aponta para ele; tocha de parede).",
      {"item": {"type": "string", "description": "id do bloco, ex. cobblestone ou COMPACT_SMELTERY"}, "boxes": BOXES,
       "against": {"type": "string", "enum": ["down", "up", "north", "south", "east", "west"]}}, ["item", "boxes"]),
-    ("models", "Modelos prontos de construção (obras: ponte, torre, farol, poço, fonte, coreto, estábulo, chalé, estufa, píer, pórtico, muro, estátua, armazém, estação de trilho, feira, moldura de portal; cômodos 7x7 que se encaixam: quarto, cozinha, sala, encantamento, oficina, depósito, poções, corredor, varanda), já na planta do build_plan. "
+    ("models", "Modelos prontos de construção (obras: ponte, torre, farol, poço, fonte, coreto, estábulo, chalé, estufa, píer, pórtico, muro, estátua, armazém, estação de trilho, feira, moldura de portal; cômodos 7x7 que se encaixam: quarto, cozinha, sala, encantamento, oficina, fornalhas, depósito, poções, corredor, varanda), já na planta do build_plan. "
      "Sem kind, a lista; com kind, layers, legend e materiais. Quando um jogador pedir uma obra, olhe aqui antes de desenhar.", {"kind": STR}, []),
-    ("remodel", "Remodela a sua casa com os cômodos prontos: quarto, cozinha, sala, encantamento, oficina, deposito, pocoes. Com floor (1 é o térreo) monta o cômodo num andar que já existe, "
+    ("remodel", "Remodela a sua casa com os cômodos prontos: quarto, cozinha, sala, encantamento, oficina, fornalhas (alto-forno, defumador e fornalhas), deposito, pocoes. Com floor (1 é o térreo) monta o cômodo num andar que já existe, e com floor 0 cava um porão embaixo da casa, do tamanho dela, com escada por dentro, e tapa com terra o que estiver oco em volta (as paredes dele são desenho seu, em walls e legend: cada parede inteira, ou dividida em setores, e cada setor é uma forma contínua de um bloco só), "
      "tirando o que era do cômodo anterior; com side (norte, sul, leste, oeste) constrói um cômodo novo de 7x7 encostado nessa parede, com passagem e porta por dentro da casa; de novo no mesmo lado, emenda outro, "
      "até 3. Usa a madeira da casa, pega nos baús e fabrica o que dá. Baú com coisa dentro não sai do lugar. Sem nada, continua o que faltou ou mostra os cômodos que a casa tem.",
-     {"room": STR, "floor": {"type": "integer"}, "side": STR}, []),
+     {"room": STR, "floor": {"type": "integer"}, "side": STR,
+      "walls": {"type": "array", "description": "só no porão, vistas de dentro. ex. [{\"side\":\"norte\",\"rows\":[linha de cima, do meio, de baixo]}]; rows com uma letra só = parede inteira",
+                "items": {"type": "object", "properties": {"side": STR, "rows": {"type": "array", "items": STR}}, "required": ["side", "rows"]}},
+      "legend": {"type": "array", "items": {"type": "object", "properties": {"letter": STR, "block": STR}, "required": ["letter", "block"]}}}, []),
     ("add_door", "Abre um vão de 1x2 na parede e põe uma porta: com side (norte, sul, leste, oeste) uma segunda saída no meio dessa parede do térreo da sua casa; com x, y, z (bloco da parede, na altura dos pés) "
      "em qualquer parede, inclusive entre dois cômodos. Faz a porta se faltar. A entrada principal continua a mesma.", {"x": NUM, "y": NUM, "z": NUM, "side": STR}, []),
     ("build_plan", "Constrói uma casa ou outra obra a partir de uma planta desenhada: é o jeito certo de fazer qualquer coisa com mais de "

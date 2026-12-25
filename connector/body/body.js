@@ -186,6 +186,15 @@ function connect() {
     noteGrave(p, plain(me.game.dimension));
     send({ event: 'died', at: { ...p, dimension: plain(me.game.dimension) } });
   });
+  // Getting off comes as a list of riders without her, which the library does not read: she would count as riding until the horse is out of sight.
+  me._client.on('set_passengers', ({ entityId, passengers }) => {
+    const v = me.vehicle;
+    if (!v || v.id !== entityId || passengers.includes(me.entity.id)) return;
+    v.passengers = (v.passengers || []).filter((e) => e !== me.entity);
+    me.entity.vehicle = null;
+    me.vehicle = null;
+    me.emit('dismount', v);
+  });
   me.on('kicked', (reason) => send({ event: 'kicked', reason: JSON.stringify(reason).slice(0, 300) }));
   me.on('error', (e) => send({ event: 'error', reason: String((e && e.message) || e).slice(0, 300) }));
   me.on('end', (reason) => {
@@ -405,6 +414,7 @@ function noStep() {
 // goto that gives up: the library can wait forever, on a path that never ends or wedged against the side of a hole.
 async function walk(goal, ms = 60000, again = true) {
   const me = bot;
+  if (onPost()) await center();
   let wedged = false;
   let at = me.entity.position.clone();
   let since = Date.now();
@@ -428,12 +438,27 @@ async function walk(goal, ms = 60000, again = true) {
   if (wedged && again) await walk(goal, ms, false);  // from the middle of the block it mostly goes
 }
 
+// Pressed into the corner of a fence, the block she counts as being on is the fence itself, and every way out of it leads
+// through the post: then the middle that counts is that of the free block her body reaches into.
+const POST = /_fence$|_wall$|_pane$|^iron_bars$/;
+const onPost = () => POST.test(bot.blockAt(bot.entity.position.floored())?.name || '');
+function ownCell() {
+  const at = bot.entity.position;
+  if (!onPost()) return at.floored();
+  const free = [];
+  for (const dx of [-0.29, 0.29]) for (const dz of [-0.29, 0.29]) {
+    const q = at.offset(dx, 0, dz).floored();
+    if (bot.blockAt(q)?.boundingBox === 'empty' && bot.blockAt(q.offset(0, 1, 0))?.boundingBox === 'empty') free.push(q);
+  }
+  const off = (q) => Math.hypot(q.x + 0.5 - at.x, q.z + 0.5 - at.z);
+  return free.sort((a, b) => off(a) - off(b))[0] || at.floored();
+}
 // To the middle of the block she is on: half over an edge she can neither walk on nor climb.
 async function center() {
-  const p = bot.entity.position.floored().offset(0.5, 0, 0.5);
+  const p = ownCell().offset(0.5, 0, 0.5);
   bot.setControlState('sneak', true);
   try {
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 30; i++) {
       const at = bot.entity.position;
       if (Math.hypot(p.x - at.x, p.z - at.z) < 0.12) break;
       await bot.look(Math.atan2(at.x - p.x, at.z - p.z), 0, true);
@@ -535,9 +560,9 @@ function ringed(list) {
   for (const p of list) for (const d of SIDEWAYS) { const q = p.plus(d); if (mine_.has(key(q))) continue; all++; if (solid(bot.blockAt(q))) walls++; }
   return all ? walls / all : 0;
 }
-// Rock overhead, not a roof.
+// Rock overhead, not a roof. What she put there herself says nothing: over a step of hers in the mine there is rock again.
 function buried(p = bot.entity.position.floored()) {
-  for (let y = 2; y <= 40; y++) { const b = bot.blockAt(p.offset(0, y, 0)); if (solid(b) && !TREE.test(b.name)) return !owns(b) && (NATURAL.has(b.name) || b.name.endsWith('_ore')); }
+  for (let y = 2; y <= 40; y++) { const b = bot.blockAt(p.offset(0, y, 0)); if (solid(b) && !TREE.test(b.name) && !owns(b)) return (NATURAL.has(b.name) || b.name.endsWith('_ore')); }
   return false;
 }
 // Down in the mine, or in a cave by it.

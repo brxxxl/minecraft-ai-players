@@ -4616,6 +4616,23 @@ function lessMap(path, most = 200) {
     return false;
   });
 }
+// Where to go on from once a bottom has no side left: the end of the gallery nearest to the entrance, straight ahead. Never where she happens to stand, that may be home.
+function nextBase(m, goal) {
+  const v = (s) => new Vec3(...s.split(',').map(Number));
+  m.bases = m.bases || [];
+  const ends = m.path.filter((l) => l.what === 'galeria').map((l) => ({ a: v(l.from), b: v(l.to), id: l.to }))
+    .filter((l) => l.b.y <= goal + 6 && Math.max(Math.abs(l.b.x - l.a.x), Math.abs(l.b.z - l.a.z)) >= 15 && !m.bases.some((k) => v(k).distanceTo(l.b) < 12))
+    .sort((p, q) => Math.hypot(p.b.x - m.x, p.b.z - m.z) - Math.hypot(q.b.x - m.x, q.b.z - m.z));
+  if (!ends.length) return false;
+  const [dx, dz] = [ends[0].b.x - ends[0].a.x, ends[0].b.z - ends[0].a.z];
+  m.bases = [...m.bases, ends[0].id].slice(-40);
+  m.bottom = short(ends[0].b);
+  m.way = Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 'east' : 'west') : dz > 0 ? 'south' : 'north';
+  m.n = 0;
+  m.turns = 0;
+  save();
+  return true;
+}
 async function mineTrip(args, me) {
   if (!bestOf('pickaxe') || lasts(bestOf('pickaxe')) < 40) await ops.gear({ tools: ['pickaxe'] }, me);
   if (count('torch') < 16) await ops.craft({ item: 'torch', count: 16 }, me).catch(() => check(me));
@@ -4632,7 +4649,8 @@ async function mineTrip(args, me) {
     save();
   }
   const m = mine.pit;
-  m.path = m.path || [];
+  m.path = (m.path || []).filter((l) => l.from !== l.to);
+  if (m.bottom && (m.bottom.y > m.y - 10 || inAnnex(m.bottom)) && m.path.some((l) => Number(l.to.split(',')[1]) < m.y - 20) && !nextBase(m, goal)) m.bottom = null;  // not a bottom at all
   if (m.since === undefined || m.since === null) { m.since = bot.time.day; save(); }
   let [wx, wz] = LINE[m.way];
   const ores = {};
@@ -4640,7 +4658,7 @@ async function mineTrip(args, me) {
   const at = () => bot.entity.position.floored();
   const dug = (r, from, what) => {
     for (const [k, n] of Object.entries(r.ores || {})) ores[k] = (ores[k] || 0) + n;
-    m.path = lessMap([...m.path, { what, from: key(from), to: key(at()), day: bot.time.day, ...(r.ores && Object.keys(r.ores).length ? { ores: r.ores } : {}) }]);
+    if (key(from) !== key(at())) m.path = lessMap([...m.path, { what, from: key(from), to: key(at()), day: bot.time.day, ...(r.ores && Object.keys(r.ores).length ? { ores: r.ores } : {}) }]);
     save();
   };
   const goTo = async (p) => { if (at().y < m.y + 1 && p.y < m.y - 3 && at().distanceTo(p) > 20) await alongMine(p, me).catch(async (e) => { check(me); await ops.home({ action: 'go', name: 'casa' }, me, true); throw e; }); if (at().y < m.y + 1 && at().distanceTo(p) > 6 && await onFoot(p, 0, 30000, me)) return true; await walk(new goals.GoalNear(p.x, p.y, p.z, 0), 45000).catch(() => check(me)); return at().distanceTo(p) < 1.6; };
@@ -4656,7 +4674,7 @@ async function mineTrip(args, me) {
   }
   delete m.closed; delete m.stuck;
   if (m.bottom && !(await goTo(new Vec3(m.bottom.x, m.bottom.y, m.bottom.z)))) {  // the way down is broken: on from as far as it goes
-    m.bottom = at().y < m.y - 3 ? short(at()) : null;
+    m.bottom = at().y < m.y - 3 && !whereIn(at()) ? short(at()) : null;  // sent home on the way, she may stand in her cellar
     m.n = 0;
     if (!m.bottom) { m.way = LEFT[m.way]; await goTo(mouth); }
     stops.push('o caminho estava interrompido: segui por outro lado, pela mesma entrada');
@@ -4670,7 +4688,7 @@ async function mineTrip(args, me) {
   const b = m.bottom;
   [wx, wz] = LINE[m.way];
   // A corridor that ends (a cave, water): the next one from the same bottom to another side, and after all of them from where the last one ended.
-  const turn = () => { m.turns = (m.turns || 0) + 1; if (m.turns % 4 === 0) m.bottom = short(at()); m.way = LEFT[m.way]; m.n = 0; save(); };
+  const turn = () => { m.turns = (m.turns || 0) + 1; if (m.turns % 4 === 0 && nextBase(m, goal)) return; m.way = LEFT[m.way]; m.n = 0; save(); };
   let turned = 0;
   while (!enough() && b && b.y <= m.y - 5) {
     check(me);

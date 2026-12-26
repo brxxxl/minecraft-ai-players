@@ -3221,6 +3221,186 @@ async function remodel({ room: want, floor, side, walls, legend }, me) {
 }
 
 // ---- what she does for fun: one a day, her choice ----
+// Works to choose from, each with what makes it that and not a hut on four posts.
+const IDEAS = {
+  "moinho de vento": "corpo de pedra que afina, topo de madeira, quatro pás de cerca e lã em cruz na frente",
+  "navio encalhado": "casco curvo de tábua escura inclinado na areia, mastro quebrado, vela rasgada de lã, porão com barris",
+  "dragão de pedra": "corpo em S saindo do chão em três arcos, asas de escada e laje, olhos de luz",
+  "aqueduto": "arcos altos repetidos atravessando um vale, canal de água em cima",
+  "anfiteatro": "meia-lua de degraus escavada na encosta com palco embaixo",
+  "labirinto": "paredes de folha ou pedra de 3 de altura, uma entrada, um centro com prêmio num baú",
+  "casa na árvore": "plataformas em árvores grandes ligadas por pontes de cerca e laje",
+  "castelo em ruínas": "torres quebradas em alturas diferentes, parede caída, musgo e trepadeira",
+  "relógio de sol": "disco de pedra de 11 com ponteiro inclinado e 12 marcas de blocos diferentes",
+  "pagode": "cinco andares que diminuem, cada um com beiral virado para cima nas pontas",
+  "pirâmide em degraus": "escadaria numa face, templo pequeno no topo, câmara secreta dentro",
+  "balão de ar quente": "balão listrado de lã de 9 de largura com cesto de madeira preso por corrente ou cerca",
+  "baleia": "corpo comprido de pedra escura com barriga clara, cauda erguida e jato de vidro; perto da água",
+  "cogumelos gigantes": "grupo de quatro com alturas e cores diferentes, casinha dentro do maior",
+  "ferraria": "forja aberta com chaminé alta, telhado torto, pátio de carvão e bigornas",
+  "taverna": "térreo de pedra, andar de cima que avança, placas, mesas e balcão dentro",
+  "biblioteca": "sala alta de estantes com mezanino e janela redonda",
+  "observatório": "cúpula com fenda aberta e telescópio apontado para o céu",
+  "cachoeira com gruta": "paredão com água caindo e uma sala iluminada atrás",
+  "ponte coberta": "atravessa um rio de verdade, com telhado de duas águas e janelas",
+  "aranha gigante": "corpo preto sobre oito patas arqueadas, teia entre duas árvores",
+  "xadrez gigante": "tabuleiro de 16x16 com peças de 3 a 5 de altura no meio de uma partida",
+  "círculo de pedras": "monólitos com vergas em cima, tortos, altar no meio",
+  "esqueleto de dinossauro": "costelas e coluna de blocos claros meio enterradas, crânio grande",
+  "porto": "cais em L, guindaste de madeira, caixas, dois barcos pequenos atracados",
+  "mina abandonada": "boca com vigas quebradas num morro, trilho torto e carrinho virado, sem cavar mais que a fachada",
+  "mão gigante": "mão de pedra saindo do chão com os dedos abertos",
+  "árvore de cristal": "tronco de madeira clara com copa de vidro colorido e luz por dentro",
+  "vinhedo": "fileiras de estacas com folhas e bagas, casa de prensa ao lado",
+  "jardim japonês": "laguinho com ponte curva, pedras, torii vermelho e cerejeira",
+  "torii no morro": "sequência de portais vermelhos subindo a encosta",
+  "foguete": "corpo branco de 20 de altura com aletas, torre de lançamento ao lado",
+  "robô caído": "robô enorme meio enterrado, um braço para cima, plantas crescendo nele",
+  "mercado": "quatro barracas diferentes em volta de uma praça de piso desenhado",
+  "cemitério antigo": "grade, lápides variadas, capela pequena e árvore seca",
+  "viaduto de trem": "trilho sobre pilares altos com túnel numa ponta",
+  "torre do relógio": "quatro mostradores no alto, sino embaixo do telhado pontudo",
+  "polvo": "cabeça redonda na água rasa com tentáculos enrolados saindo em volta",
+  "fortaleza de gelo": "muralhas de neve e gelo com torres pontudas; em bioma frio",
+  "vila de hobbit": "portas redondas em encostas com grama no telhado e chaminé",
+};
+const GAZEBO = /gazebo|coreto|quiosque|pavilh[aã]o|caramanch[aã]o|p[eé]rgola|mirante coberto|tenda/i;
+const lately = (what) => (mine.works || []).slice(-15).find((k) => plain(k.what) === plain(what) || plain(k.what).includes(plain(what)) || plain(what).includes(plain(k.what)));
+function someIdeas(k = 5) {
+  const free = Object.entries(IDEAS).filter(([n]) => !lately(n));
+  for (let i = free.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [free[i], free[j]] = [free[j], free[i]]; }
+  return free.slice(0, k).map(([n, how]) => `${n}: ${how}`);
+}
+function newWork(design, what, who) {
+  const old = mine.design;
+  const same = old && !old.done && Math.hypot(old.x - design.x, old.z - design.z) < 24;
+  if (!same && !askedFor(who)) {
+    if (!what) throw new Error(`what: diga o que é a obra. Ideias: ${someIdeas(4).join(' | ')}`);
+    if (GAZEBO.test(what)) throw new Error(`gazebo e coreto já tem de sobra. Faça outra coisa, por exemplo: ${someIdeas(4).join(' | ')}`);
+    if (lately(what)) throw new Error(`${what} você já fez há pouco. Outra coisa: ${someIdeas(4).join(' | ')}`);
+  }
+  if (!same && what) mine.works = [...(mine.works || []), { what: String(what).slice(0, 60), x: design.x, z: design.z }].slice(-40);
+}
+
+// ---- the yard: her own works around the houses taken down, and the ground closed again ----
+const YARD = 85;
+function yardWork() {
+  const c = mine.homes.casa;
+  if (!c || plain(bot.game.dimension) !== 'overworld') throw new Error('só no mundo normal, com a casa marcada');
+  const flat = (p, q) => Math.max(Math.abs(p.x - q.x), Math.abs(p.z - q.z));
+  const way = new Set([...(mine.path?.tiles || []), ...(mine.path?.lamps || [])].flatMap(([x, , z]) => [-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => `${x + i},${z + j}`))));
+  const ends = [];
+  for (const t of allTracks()) {
+    for (const [x, , z] of t.cells || []) for (const i of [-1, 0, 1]) for (const j of [-1, 0, 1]) way.add(`${x + i},${z + j}`);
+    if (t.cells?.length) for (const [x, y, z] of [t.cells[0], t.cells[t.cells.length - 1]]) ends.push(new Vec3(x, y, z));
+  }
+  const mouths = [mine.pit, ...(mine.mines || []), ...(mine.old_pits || [])].filter(Boolean);
+  const keep = (p) => way.has(`${p.x},${p.z}`) || ends.some((e) => flat(e, p) <= 5) || mouths.some((m) => flat(m, p) <= 4) || footprint(p, 2, null) || inAnnex(p, 2) || underHome(p) || farmsHere().some((f) => inFarm(p, f, 1));
+  const all = [];
+  const light = [];
+  for (const [k, n] of Object.entries(mine.placed)) {
+    if (!k.startsWith('overworld:')) continue;
+    const p = new Vec3(...k.split(':')[1].split(',').map(Number));
+    if (Math.hypot(p.x - c.x, p.z - c.z) > YARD || p.y < c.y - 12 || NATURAL.has(n) && !/cobble|stone_brick|polished/.test(n) || /_sapling$|water|lava|_portal$/.test(n) || Object.hasOwn(CROPS, n) || keep(p)) continue;
+    (/torch$|lantern$|_fence$|_wall$|dandelion|poppy|tulip|cornflower|_bluet|daisy|allium|lily/.test(n) ? light : all).push({ p, n });
+  }
+  // Lamps by themselves stay; those of a work go with it.
+  const near = new Set(all.flatMap(({ p }) => { const o = []; for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) o.push(`${p.x + x},${p.z + z}`); return o; }));
+  all.push(...light.filter(({ p }) => near.has(`${p.x},${p.z}`)));
+  return all;
+}
+function groups(list, gap = 3) {
+  const left = new Map(list.map((k) => [key(k.p), k]));
+  const out = [];
+  while (left.size) {
+    const [id, first] = left.entries().next().value;
+    left.delete(id);
+    const g = [first];
+    for (let i = 0; i < g.length; i++) for (const [q, k] of left) if (Math.abs(k.p.x - g[i].p.x) <= gap && Math.abs(k.p.z - g[i].p.z) <= gap && Math.abs(k.p.y - g[i].p.y) <= gap) { left.delete(q); g.push(k); }
+    out.push(g);
+  }
+  return out;
+}
+const worthIt = (g) => g.length > 2 || g.some((k) => k.n === 'crafting_table');  // a lone block may be deep in the ground: no digging after it
+async function cleanYard({ look }, me) {
+  const list = groups(yardWork()).filter(worthIt);
+  const about = (g) => { const n = {}; for (const k of g) n[k.n] = (n[k.n] || 0) + 1; return `${g.length} blocos em ${g[0].p.x},${g[0].p.y},${g[0].p.z}: ${Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([a, b]) => `${a} ${b}`).join(', ')}`; };
+  if (look) return { works: list.length, blocks: list.reduce((a, g) => a + g.length, 0), list: list.map(about) };
+  mine.yard = mine.yard || { holes: [] };
+  save();
+  let down = 0;
+  const problems = [];
+  const total = list.length;
+  for (let turn = 1; list.length; turn++) {
+    check(me);
+    await bedtime(me);
+    await fed();
+    const here = bot.entity.position;
+    const off = (g) => Math.min(...g.map((k) => k.p.distanceTo(here)));
+    list.sort((a, b) => off(a) - off(b));
+    const g = list.shift();
+    const what = `limpando em volta de casa, obra ${turn} de ${total}`;
+    me.progress = what;
+    const mid = g[g.length >> 1].p;
+    if (off([...g]) > 12) await travel(mid.x, null, mid.z, me).catch((e) => { check(me); problems.push(e.message); });
+    for (let pass = 0; pass < 4; pass++) {
+      const left_ = g.filter((k) => bot.blockAt(k.p)?.name === k.n && mine.placed[spot(k.p)]);
+      if (!left_.length) break;
+      let got = 0;
+      while (left_.length) {
+        check(me);
+        if (bot.inventory.emptySlotCount() < 3) await ops.store({}, me).catch((e) => { check(me); if (!problems.includes(e.message)) problems.push(e.message); });
+        const at = bot.entity.position;
+        left_.sort((a, b) => b.p.y - a.p.y || a.p.distanceTo(at) - b.p.distanceTo(at));
+        const k = left_.shift();
+        const b = bot.blockAt(k.p);
+        if (!b || b.name !== k.n) continue;
+        if (HOUSEHOLD.test(b.name)) { if (pass === 3) problems.push(`${b.name} em ${key(k.p)} ficou: guarde o que tem dentro`); if (/^(trapped_)?chest$|^barrel$|furnace$|^smoker$/.test(b.name)) continue; }
+        try { await dig(b); disown(k.p); down++; got++; mine.yard.holes.push([k.p.x, k.p.y, k.p.z]); } catch (e) { check(me); }
+      }
+      save();
+      await pickUp(10, me).catch(() => check(me));
+      if (!got) break;
+    }
+    await closeGround(me);
+  }
+  for (let i = 0; i < 3 && mine.yard.holes.length; i++) await closeGround(me);
+  const rest = groups(yardWork()).filter(worthIt).flat().filter((k) => bot.blockAt(k.p)?.name === k.n);
+  const open = mine.yard.holes.length;
+  if (!rest.length && !open) mine.yard = null;
+  save();
+  if (bot.inventory.emptySlotCount() < 10) await ops.store({}, me).catch(() => check(me));
+  return { finished: !rest.length && !open, taken_down: down, ...(rest.length ? { left: groups(rest).map(about).slice(0, 8) } : {}), ...(open ? { holes_left: open } : {}), ...(problems.length ? { problems: [...new Set(problems)].slice(0, 5) } : {}) };
+}
+// What was sunk in the ground leaves a hole: earth in it, from the bottom up, and the grass grows over it by itself.
+async function closeGround(me) {
+  const y0 = (h) => h[1];
+  const far = mine.yard.holes.filter(([x, , z]) => Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z) > 40);
+  const cells_ = mine.yard.holes.filter((h) => !far.includes(h)).map((h) => new Vec3(...h)).filter((p) => empty(bot.blockAt(p)));
+  const fill = [];
+  for (const y of [...new Set(cells_.map((p) => p.y))].sort((a, b) => a - b)) {
+    for (const g of groups(cells_.filter((p) => p.y === y).map((p) => ({ p })), 1)) {
+      const list = g.map((k) => k.p);
+      const earth = (p) => { const b = bot.blockAt(p); return solid(b) && NATURAL.has(b.name) && !owns(b); };
+      const ring = list.flatMap((p) => SIDEWAYS.map((d) => p.plus(d))).filter((q) => !list.some((p) => p.equals(q)));
+      if (ring.length && ring.filter(earth).length / ring.length > 0.5) fill.push(...list);
+    }
+  }
+  mine.yard.holes = far;
+  if (!fill.length) { save(); return; }
+  me.progress = `fechando o chão, ${fill.length} buracos`;
+  if (count('dirt') < fill.length) await bring({ dirt: fill.length }, me).catch(() => check(me));
+  const h = readHouse() || { x1: mine.homes.casa.x - 5, x2: mine.homes.casa.x + 5, z1: mine.homes.casa.z - 5, z2: mine.homes.casa.z + 5 };
+  if (count('dirt') < fill.length) await dirtFor(Math.min(256, fill.length), h, me).catch(() => check(me));
+  if (fill[0].distanceTo(bot.entity.position) > 16) await travel(fill[0].x, null, fill[0].z, me).catch(() => check(me));
+  for (const p of fill) {
+    check(me);
+    let done = !empty(bot.blockAt(p));
+    if (!done && count('dirt')) done = await place('dirt', p).then((r) => { if (r !== false) disown(p); return r !== false; }, () => { check(me); return false; });
+    if (!done) mine.yard.holes.push([p.x, p.y, p.z]);
+  }
+  save();
+}
 const PASTIMES = { duelo: 'lutar com a outra IA', briga: 'puxar briga com um jogador', explorar: 'procurar estruturas', construir: 'uma obra a seu gosto', pescar: 'pescar', convivio: 'visitar a outra IA ou um jogador e passar um tempo junto', presente: 'levar um presente a alguém', cavalgar: 'domar um cavalo ou passear com o seu', nether: 'abrir o portal e buscar quartzo no Nether', trilho: 'fazer um trilho até a mina, ou andar nele' };
 function pastimeDue() {
   if (mine.move || mine.wish || night() || mine.pastime?.n === bot.time.day) return null;
@@ -3391,7 +3571,7 @@ async function pastime({ kind, name, count: want, x, z, item }, me) {
       else { const a = Math.random() * 6.28; const at = bot.entity.position; const to = { x: at.x + 70 * Math.cos(a), z: at.z + 70 * Math.sin(a) }; out = { there: await horseWork({ action: 'ir', ...to }, me), back: await horseWork({ action: 'ir', x: at.x, z: at.z }, me) }; }
     } else if (k === 'presente') out = await present(name, item, want, me);
     else if (k === 'pescar') out = await angle(me, Math.floor(clamp(want, 1, 20, 8)));
-    else out = { note: 'escolhido: agora desenhe a obra inteira e faça com build_plan, num lugar plano a pelo menos 120 blocos das casas: junte material e comida e viaje até lá. Ela é o seu projeto até ficar pronta' };
+    else out = { note: 'escolhido: agora desenhe a obra inteira e faça com build_plan, num lugar plano a pelo menos 120 blocos das casas: junte material e comida e viaje até lá. Nada de gazebo nem coreto. Ela é o seu projeto até ficar pronta', ideas: someIdeas(5), size: 'pense grande: 12 a 25 blocos de lado ou de altura, três ou mais materiais, um contorno que se reconhece de longe' };
     done();
     return { activity: k, ...out };
   } catch (e) { check(me); if (today >= 3) done(); throw e; }  // four that did not work are enough for a day
@@ -5144,6 +5324,10 @@ const DAILY = {
       const { shell } = drawRoom(r, h);
       if (shell.some((k) => k.want && !fits(k) && openFaces(k.p).length)) { const w = await workRoom(r, h, me).catch((e) => { check(me); return { problem: e.message }; }); did.push(`${r.kind}: ${w.problem || (w.still_need ? `falta ${JSON.stringify(w.still_need)}` : 'fechado')}`); }
     }
+    if (mine.yard && !mine.move) {  // a cleaning begun goes to the end
+      const r = await cleanYard({}, me).catch((e) => { check(me); return { problem: e.message }; });
+      did.push(`limpeza em volta de casa: ${r.finished ? 'pronta' : r.problem || `faltam ${r.left?.length || 0} obras e ${r.holes_left || 0} buracos`}`);
+    }
     for (const r of mine.move ? [] : roomsOf(h).filter((q) => q.floor === 0 && !q.done)) {  // a cellar begun is dug to the end
       const w = await workRoom(r, h, me).catch((e) => { check(me); return { problem: e.message }; });
       did.push(`porão: ${w.finished ? 'pronto' : w.problem || (w.still_need ? `falta ${JSON.stringify(w.still_need)}` : 'continua amanhã')}`);
@@ -5785,7 +5969,7 @@ const whereIn = (p) => { const h = readHouse(p); return h && (p.y < h.floor || p
 // ---- scripts: QuickJS inside WebAssembly, so the code sees no Node, files, network or process ----
 // All it can reach is player.<action>, the same checked actions as the tools, one at a time.
 const SCRIPT_OPS = ['status', 'nearby', 'inventory', 'find_block', 'look_around', 'block_at', 'go_to', 'come_to', 'look_at',
-  'build', 'build_plan', 'remodel', 'add_door', 'dig', 'collect', 'pick_up', 'fight', 'craft', 'equip', 'give', 'eat', 'hunt', 'chest', 'smelt', 'plant', 'harvest', 'use_block', 'use_item', 'water', 'kit', 'gear', 'throw_away', 'mini_block', 'bundle', 'build_path', 'trade', 'decorate', 'horse', 'rail_tunnel', 'nether_portal', 'nether_trip', 'rail', 'models', 'water_well', 'view', 'find_flat', 'mark_place', 'stairs_down', 'climb_out', 'home', 'tunnel', 'store', 'house', 'repair_house', 'furnish', 'build_house', 'build_farm', 'mine_trip', 'chests', 'get_food', 'mine_map'];
+  'build', 'build_plan', 'clean_yard', 'remodel', 'add_door', 'dig', 'collect', 'pick_up', 'fight', 'craft', 'equip', 'give', 'eat', 'hunt', 'chest', 'smelt', 'plant', 'harvest', 'use_block', 'use_item', 'water', 'kit', 'gear', 'throw_away', 'mini_block', 'bundle', 'build_path', 'trade', 'decorate', 'horse', 'rail_tunnel', 'nether_portal', 'nether_trip', 'rail', 'models', 'water_well', 'view', 'find_flat', 'mark_place', 'stairs_down', 'climb_out', 'home', 'tunnel', 'store', 'house', 'repair_house', 'furnish', 'build_house', 'build_farm', 'mine_trip', 'chests', 'get_food', 'mine_map'];
 
 async function runScript(src, me) {
   const vm = await newAsyncContext();
@@ -6485,6 +6669,7 @@ const ops = {
   async horse(args, script) { return run('cavalo', (me) => horseWork(args, me), script, 20 * 60 * 1000); },
   models({ kind }) { return showModel(kind); },
   async add_door(args, script) { return run('pôr porta', (me) => addDoor(args, me), script, 3 * 60 * 1000); },
+  async clean_yard({ look } = {}, script) { return look ? cleanYard({ look }) : run('limpar em volta de casa', (me) => cleanYard({}, me), script, 75 * 60 * 1000); },
   async remodel(args, script) { return run('remodelar', (me) => remodel(args, me), script, 15 * 60 * 1000); },
   async water_well(args, script) { return run('fazer o poço', (me) => growSpring(args, me), script, 15 * 60 * 1000); },
   async nether_portal(_, script) { return run('fazer o portal', growPortal, script, 60 * 60 * 1000); },
@@ -6517,8 +6702,8 @@ const ops = {
     if (!dayLeft().length || (night() && mine.day.slept === mine.day.n && !dayLeft().some((t) => /^(forno|mina)$/.test(t)))) return { nothing_left: true };
     return run('rotina', doDay, null, 90 * 60 * 1000);
   },
-  async build_plan({ x, y, z, layers, legend, asked_by }, script) {
-    if (layers) { const design = { x, y, z, layers, legend }; readDesign(design); artPlace(design, asked_by); mine.design = design; save(); }
+  async build_plan({ x, y, z, layers, legend, asked_by, what }, script) {
+    if (layers) { const design = { x, y, z, layers, legend }; readDesign(design); artPlace(design, asked_by); newWork(design, what, asked_by); if (what) design.what = String(what).slice(0, 60); mine.design = design; save(); }
     if (!mine.design) throw new Error('mande a planta: x, y, z, layers e legend');
     return run('construir a planta', (me) => buildDesign(mine.design, me), script, 15 * 60 * 1000);
   },

@@ -247,10 +247,11 @@ ACT_TOOLS = [
      "x, y, z é o canto noroeste do primeiro andar. Para o piso ficar embutido no chão, y = altura do chão. Porta ocupa dois andares na "
      "mesma letra. Confere o material antes de começar, tira terra e blocos seus que estejam no lugar, e no fim diz o que ficou diferente. "
      "Sem layers, continua a última planta. Obra livre sua é a pelo menos 120 blocos das casas; perto delas só a que um jogador pediu, com asked_by = nome dele.",
-     {"asked_by": STR, "x": {"type": "integer"}, "y": {"type": "integer"}, "z": {"type": "integer"},
+     {"asked_by": STR, "what": {"type": "string", "description": "o que é a obra, em poucas palavras; repetida não vale"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "z": {"type": "integer"},
       "layers": {"type": "array", "items": {"type": "array", "items": STR}},
       "legend": {"type": "array", "description": "ex. [{\"letter\":\"P\",\"block\":\"birch_planks\"}]",
                  "items": {"type": "object", "properties": {"letter": STR, "block": STR}, "required": ["letter", "block"]}}}, []),
+    ("clean_yard", "Desmonta as suas obras avulsas em volta das casas, guarda o material, fecha o chão com terra e a grama volta. Ficam casa, cômodos, horta, trilho, caminho, mina e baús. Só quando um jogador pedir. look true só mostra o que sairia.", {"look": {"type": "boolean"}}, []),
     ("repair_house", "Conserta a sua casa inteira: libera a entrada e fecha os buracos do piso, das paredes, entre andares e do teto, por dentro, com o mesmo "
      "material; com glass no inventário faz janelas. Pega material nos seus baús. Se faltar, diz quanto.", {}, []),
     ("furnish", "Põe um móvel dentro da sua casa, encostado na parede e fora do caminho: cama, chest, barrel, furnace, crafting_table, torch, lantern.", {"item": STR}, ["item"]),

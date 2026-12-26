@@ -2824,17 +2824,17 @@ function hollows(h) {
   return list.filter((k) => open.has(key(k.p))).sort((a, b) => b.off - a.off || a.p.y - b.p.y);
 }
 // Dirt from slopes out of the village: none is taken near the houses.
-async function dirtFor(n, h, me) {
+async function dirtFor(n, h, me, far = 0) {  // far: none of it from around the houses, only from that many blocks away
   if (count('dirt') >= n || bot.game.gameMode === 'creative') return;
   const [cx, cz] = [(h.x1 + h.x2) >> 1, (h.z1 + h.z2) >> 1];
   const [nx, nz] = NEIGHBOR[0] ? [(NEIGHBOR[0][0] + NEIGHBOR[0][2]) / 2 - cx, (NEIGHBOR[0][1] + NEIGHBOR[0][3]) / 2 - cz] : [0, 0];
   const ways = [null, [1, 0], [-1, 0], [0, 1], [0, -1]].sort((a, b) => (a ? a[0] * nx + a[1] * nz : -Infinity) - (b ? b[0] * nx + b[1] * nz : -Infinity));  // here first, then away from the neighbour
-  for (const w of ways) {
+  for (const w of far ? ways.filter(Boolean) : ways) {
     if (night()) return;
-    if (w) { me.progress = `porão: indo buscar terra longe das casas, ${count('dirt')}/${n}`; await travel(cx + w[0] * 70, null, cz + w[1] * 70, me).catch(() => check(me)); }
+    if (w) { me.progress = `${far ? 'chão' : 'porão'}: indo buscar terra longe das casas, ${count('dirt')}/${n}`; await travel(cx + w[0] * (far || 70), null, cz + w[1] * (far || 70), me).catch(() => check(me)); }
     for (let was = -1; count('dirt') < n && count('dirt') > was;) {
       was = count('dirt');
-      me.progress = `porão: juntando terra, ${was}/${n}`;
+      me.progress = `${far ? 'chão' : 'porão'}: juntando terra, ${was}/${n}`;
       await ops.collect({ block: 'dirt', count: Math.min(64, n - was) }, me).catch(() => check(me));
     }
     if (count('dirt') >= n) return;
@@ -3334,7 +3334,7 @@ async function cleanYard({ look }, me) {
   for (let turn = 1; list.length; turn++) {
     check(me);
     await bedtime(me);
-    await fed();
+    if (bot.food <= 12) await getFood(12, me).catch(() => check(me));
     const here = bot.entity.position;
     const off = (g) => Math.min(...g.map((k) => k.p.distanceTo(here)));
     list.sort((a, b) => off(a) - off(b));
@@ -3391,7 +3391,7 @@ async function closeGround(me) {
   me.progress = `fechando o chão, ${fill.length} buracos`;
   if (count('dirt') < fill.length) await bring({ dirt: fill.length }, me).catch(() => check(me));
   const h = readHouse() || { x1: mine.homes.casa.x - 5, x2: mine.homes.casa.x + 5, z1: mine.homes.casa.z - 5, z2: mine.homes.casa.z + 5 };
-  if (count('dirt') < fill.length) await dirtFor(Math.min(256, fill.length), h, me).catch(() => check(me));
+  if (count('dirt') < fill.length) await dirtFor(Math.min(256, fill.length), h, me, 120).catch(() => check(me));
   if (fill[0].distanceTo(bot.entity.position) > 16) await travel(fill[0].x, null, fill[0].z, me).catch(() => check(me));
   for (const p of fill) {
     check(me);
@@ -3987,7 +3987,7 @@ function oldThings(o) {
 
 // Once a night: home, bed, and on with it in the morning.
 async function bedtime(me) {
-  const v = mine.move;
+  const v = mine.move || mine.yard;
   if (!night() || v.slept === bot.time.day) return;
   v.slept = bot.time.day;
   if (mine.homes.casa && mine.bed && Math.hypot(mine.bed.x - bot.entity.position.x, mine.bed.z - bot.entity.position.z) > 40) await ops.home({ action: 'go', name: 'casa' }, me).catch(() => check(me));

@@ -222,7 +222,7 @@ ACT_TOOLS = [
      "água, lava e caverna, e quando a picareta, a vida, a fome ou o espaço acabam.",
      {"length": {"type": "integer", "description": "4 a 100"}, "direction": {"type": "string", "enum": ["north", "south", "east", "west"]}}, ["length", "direction"]),
     ("look_at", "Olha para um jogador (name) ou para uma posição (x, y, z).", {"name": STR, "x": NUM, "y": NUM, "z": NUM}, []),
-    ("ask_tpa", "Pede teleporte até um jogador que está longe; ele precisa aceitar.", {"name": STR}, ["name"]),
+    ("ask_tpa", "Pede teleporte até um jogador que está longe e espera até 90 segundos ele aceitar; o aviso chega quando você estiver lá.", {"name": STR}, ["name"]),
     ("kit", "Pega um kit do servidor, de graça: tools (espada, pá, picareta e machado de pedra; de 10 em 10 s) ou guia (livro do "
      "Slimefun; de minuto em minuto). O tools só se faltar ferramenta: se tiver nos seus baús por perto, pega de lá. Pede 4 espaços livres no inventário.",
      {"name": {"type": "string", "enum": ["tools", "guia"]}}, ["name"]),
@@ -1558,7 +1558,7 @@ class Player:
             self.memory.chat += [{"t": time.time(), "from": PLAYER, "msg": x} for x in said]
             self.memory.remember(answer["remember"])
             self.memory.plan = clean(answer["plan"], 900) or self.memory.plan
-            if said and any(n and n not in PEERS for _, n, _ in batch):
+            if said and (any(n and n not in PEERS for _, n, _ in batch) or any(h.lower() in " ".join(said).lower() for h in list(self.body.humans))):  # a player she named may answer without her name
                 with self.cond:
                     self.window_until = max(self.window_until, time.time() + WINDOW)
         self.memory.save()

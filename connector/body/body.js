@@ -6385,16 +6385,27 @@ const ops = {
     await bot.lookAt(name ? player(name).position.offset(0, 1.6, 0) : new Vec3(+x, +y, +z), true);
     return {};
   },
-  async ask_tpa({ name }) {
+  async ask_tpa({ name }, script) {
     const who = plain(name).slice(0, 17);
     if (!who) throw new Error('nome inválido');
-    const said = [];
-    const hear = (text, position) => { if (position !== 'chat') said.push(String(text).slice(0, 150)); };
-    bot.on('messagestr', hear);
-    bot.chat(`/tpa ${who}`);
-    await sleep(1500);
-    if (bot) bot.removeListener('messagestr', hear);
-    return { server_said: said.slice(0, 3), note: `se o pedido foi enviado, ${who} aceita com /tpaccept` };
+    return run('teleporte', async (me) => {  // an action of its own: nothing walks her away while the other one answers
+      const said = [];
+      const hear = (text, position) => { if (position !== 'chat') said.push(String(text).slice(0, 150)); };
+      bot.on('messagestr', hear);
+      const [from, world] = [bot.entity.position.clone(), bot.game.dimension];
+      try {
+        bot.chat(`/tpa ${who}`);
+        me.progress = `esperando ${who} aceitar o teleporte`;
+        for (let i = 0; i < 180; i++) {
+          await sleep(500);
+          check(me);
+          if (bot.game.dimension === world && bot.entity.position.distanceTo(from) < 16) continue;
+          await sleep(1000);
+          return { arrived: short(bot.entity.position), note: `você está com ${who}` };
+        }
+      } finally { if (bot) bot.removeListener('messagestr', hear); }
+      return { arrived: false, server_said: said.slice(0, 3), note: `${who} não aceitou em 90 segundos (é com /tpaccept)` };
+    }, script);
   },
   async wait() {
     const me = job;

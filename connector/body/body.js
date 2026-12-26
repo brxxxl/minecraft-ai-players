@@ -1447,6 +1447,17 @@ async function tidy(me) {
   }
 }
 
+// An action cut short by another may never tell its end: the body itself says when it has nothing under way.
+let idleSince = 0;
+let idleTold = false;
+setInterval(() => {
+  if (!ready || (job && !job.done) || fetching()) { idleSince = 0; idleTold = false; return; }
+  idleSince = idleSince || Date.now();
+  if (idleTold || Date.now() - idleSince < 10000) return;
+  idleTold = true;
+  send({ event: 'idle' });
+}, 2000);
+
 async function halt(why = true) {
   const old = job;
   if (old && !old.done) old.cancelled = why;

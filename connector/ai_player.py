@@ -518,6 +518,10 @@ class Body:
                     self.on_job(msg["name"], msg["result"])
                 elif msg.get("event") == "auto":  # her body began something by itself (fetching a grave): her own turns wait for it
                     self.busy = time.time()
+                elif msg.get("event") == "idle":
+                    if self.busy:
+                        log("body: idle, though an action was still counted as running")
+                    self.busy = 0
                 elif msg.get("event") == "hit_by":
                     self.on_hit(clean(str(msg.get("name")), 20))
                 elif msg.get("event") == "slept":

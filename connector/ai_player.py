@@ -246,8 +246,8 @@ ACT_TOOLS = [
      "é um bloco (de oeste para leste, x crescente). legend diz o bloco de cada letra; espaço = tem que ficar vazio; ponto = não mexer. "
      "x, y, z é o canto noroeste do primeiro andar. Para o piso ficar embutido no chão, y = altura do chão. Porta ocupa dois andares na "
      "mesma letra. Confere o material antes de começar, tira terra e blocos seus que estejam no lugar, e no fim diz o que ficou diferente. "
-     "Sem layers, continua a última planta.",
-     {"x": {"type": "integer"}, "y": {"type": "integer"}, "z": {"type": "integer"},
+     "Sem layers, continua a última planta. Obra livre sua é a pelo menos 120 blocos das casas; perto delas só a que um jogador pediu, com asked_by = nome dele.",
+     {"asked_by": STR, "x": {"type": "integer"}, "y": {"type": "integer"}, "z": {"type": "integer"},
       "layers": {"type": "array", "items": {"type": "array", "items": STR}},
       "legend": {"type": "array", "description": "ex. [{\"letter\":\"P\",\"block\":\"birch_planks\"}]",
                  "items": {"type": "object", "properties": {"letter": STR, "block": STR}, "required": ["letter", "block"]}}}, []),
@@ -271,7 +271,8 @@ ACT_TOOLS = [
     ("mine_map", "O caminho de tudo o que você já minerou: entrada, escada, corredores e galerias, com o que saiu de cada uma.", {}, []),
     ("mine_trip", "Uma ida completa à sua mina: na primeira vez faz a entrada longe da casa e a escada; depois cada ida abre uma galeria nova, tira os minérios, "
      "volta para casa e guarda tudo no baú. A entrada é sempre a mesma; se algo trava lá embaixo ela desvia por dentro. y é a altura do fundo (padrão: ferro em 16; com picareta de ferro, diamante em -54).",
-     {"y": {"type": "integer"}, "days": {"type": "integer", "description": "0 = uma galeria (padrão); até 3 dias do jogo seguidos lá embaixo"}}, []),
+     "name: qual das suas minas usar (sem name, a última usada). new true com name e asked_by abre outra mina em x,z, só quando um jogador pediu; até 4, cada uma com o seu mapa.",
+     {"y": {"type": "integer"}, "days": {"type": "integer", "description": "0 = uma galeria (padrão); até 3 dias do jogo seguidos lá embaixo"}, "name": STR, "new": {"type": "boolean"}, "asked_by": STR, "x": NUM, "z": NUM}, []),
     ("dig", "Quebra os blocos das caixas dadas (até 512 posições) e pega o que cair. Precisa enxergar o bloco: até 4,5 blocos, sem nada sólido no meio (você anda até onde dá). "
      "Quebra qualquer bloco, de quem for: confira as coordenadas. A sua casa e a sua horta só com own_place. "
      "Chão não se cava: o que deixaria buraco é recusado, a não ser com fill, que põe outro bloco no lugar.",

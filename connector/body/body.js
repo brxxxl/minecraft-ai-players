@@ -553,6 +553,26 @@ function underHome(p) {
     || mine.farms.some((f) => f.dimension === 'overworld' && Math.abs(p.x - f.x) <= f.r + 2 && Math.abs(p.z - f.z) <= f.r + 2 && p.y > f.y - 5 && p.y <= f.y);
 }
 // Within m blocks of where the two of them live and walk: houses, farms, paths, rails.
+// Free works go up far from where the two of them live; near it only what a player asked for, by name.
+const ART_AWAY = 120;
+const askedFor = (who) => !!who && plain(who) !== plain(bot.username) && plain(who) !== plain(PEER || '') && Object.keys(bot.players).some((k) => plain(k) === plain(who));
+function lived() {
+  const c = mine.homes.casa;
+  return [...mine.houses.filter((h) => h.size).map((h) => ({ x: h.x + h.size / 2, z: h.z + h.size / 2 })), ...NEIGHBOR.map(([x1, z1, x2, z2]) => ({ x: (x1 + x2) / 2, z: (z1 + z2) / 2 })), ...(c && c.dimension === 'overworld' ? [c] : [])];
+}
+function artPlace({ x, z, layers }, who) {
+  if (plain(bot.game.dimension) !== 'overworld' || askedFor(who)) return;
+  const old = mine.design;
+  if (old && !old.done && Math.hypot(old.x - x, old.z - z) < 24) return;  // the one she is on
+  const at = { x: x + (layers[0]?.[0]?.length || 0) / 2, z: z + (layers[0]?.length || 0) / 2 };
+  const homes = lived();
+  const away = Math.min(Infinity, ...homes.map((h) => Math.hypot(h.x - at.x, h.z - at.z)));
+  if (away >= ART_AWAY) return;
+  const mid = homes[0];
+  const turn = Math.random() * 6.28;
+  const spots = [0, 1, 2].map((k) => `${Math.round(mid.x + 170 * Math.cos(turn + k * 2.1))},${Math.round(mid.z + 170 * Math.sin(turn + k * 2.1))}`);
+  throw new Error(`aqui não: fica a ${Math.round(away)} blocos das casas, e obra livre é a pelo menos ${ART_AWAY}. Junte o material e comida, ande até um lugar novo (por exemplo x,z ${spots.join(' ou ')}, ou outro que você ache bonito), veja find_flat lá e mande a planta. Só se um jogador pediu a obra aqui: asked_by com o nome dele`);
+}
 function inVillage(p, m = 12) {
   if (plain(bot.game.dimension) !== 'overworld') return false;
   if (nextDoor(p, m) || footprint(p, m)) return true;
@@ -3371,7 +3391,7 @@ async function pastime({ kind, name, count: want, x, z, item }, me) {
       else { const a = Math.random() * 6.28; const at = bot.entity.position; const to = { x: at.x + 70 * Math.cos(a), z: at.z + 70 * Math.sin(a) }; out = { there: await horseWork({ action: 'ir', ...to }, me), back: await horseWork({ action: 'ir', x: at.x, z: at.z }, me) }; }
     } else if (k === 'presente') out = await present(name, item, want, me);
     else if (k === 'pescar') out = await angle(me, Math.floor(clamp(want, 1, 20, 8)));
-    else out = { note: 'escolhido: agora desenhe a obra inteira e faça com build_plan, num lugar plano e longe das casas. Ela é o seu projeto até ficar pronta' };
+    else out = { note: 'escolhido: agora desenhe a obra inteira e faça com build_plan, num lugar plano a pelo menos 120 blocos das casas: junte material e comida e viaje até lá. Ela é o seu projeto até ficar pronta' };
     done();
     return { activity: k, ...out };
   } catch (e) { check(me); if (today >= 3) done(); throw e; }  // four that did not work are enough for a day
@@ -4633,7 +4653,44 @@ function nextBase(m, goal) {
   save();
   return true;
 }
+// The mines she knows: one in use (mine.pit), the others kept aside with their own maps. A new one only when a player asks.
+function newPit() {
+  const s = openGround(5, 10);
+  const e = new Vec3(s.x + 2, s.ground_y + 1, s.z + 2);
+  const h = readHouse(e);
+  const [dx, dz] = h ? [e.x - (h.x1 + h.x2) / 2, e.z - (h.z1 + h.z2) / 2] : [1, 0];
+  return { ...short(e), way: Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 'east' : 'west') : dz > 0 ? 'south' : 'north', bottom: null, n: 0, path: [], dimension: plain(bot.game.dimension) };
+}
+const mineName = () => mine.pit?.name || 'principal';
+const minesKnown = () => [...(mine.pit ? [mine.pit] : []), ...(mine.mines || [])].map((m) => ({ name: m.name || 'principal', entrance: `${m.x},${m.y},${m.z}`, ...(m === mine.pit ? { in_use: true } : {}) }));
+function useMine(name) {
+  if (!name || plain(name) === plain(mineName())) return false;
+  const k = (mine.mines || []).findIndex((m) => plain(m.name || 'principal') === plain(name));
+  if (k < 0) throw new Error(`não conheço a mina ${name}: ${minesKnown().map((m) => m.name).join(', ') || 'ainda não há nenhuma'}`);
+  if (below()) throw new Error('você está dentro de outra mina: saia com climb_out primeiro');
+  const [m] = mine.mines.splice(k, 1);
+  if (mine.pit) mine.mines.push(mine.pit);
+  mine.pit = m;
+  save();
+  return true;
+}
+async function openMine({ name, x, z, asked_by }, me) {
+  if (!askedFor(asked_by)) throw new Error('mina nova só quando um jogador pede: asked_by com o nome dele, que precisa estar online');
+  if (!name || minesKnown().some((m) => plain(m.name) === plain(name))) throw new Error('name: um nome novo para esta mina');
+  if (minesKnown().length >= 4) throw new Error('já são 4 minas, que é o máximo');
+  if (below()) throw new Error('você está dentro de uma mina: saia com climb_out primeiro');
+  if (inNether()) throw new Error('mina é no mundo normal');
+  if (Number.isFinite(+x) && Number.isFinite(+z) && x !== undefined && z !== undefined) await travel(Math.floor(+x), null, Math.floor(+z), me);
+  const pit = { ...newPit(), name: String(name).slice(0, 30) };
+  const near = [mine.pit, ...(mine.mines || [])].find((m) => m && m.dimension === pit.dimension && Math.hypot(m.x - pit.x, m.z - pit.z) < 60);
+  if (near) throw new Error(`a mina ${near.name || 'principal'} já tem a entrada a ${Math.round(Math.hypot(near.x - pit.x, near.z - pit.z))} blocos daqui: outra só a 60 ou mais, mande x e z`);
+  if (mine.pit) mine.mines = [...(mine.mines || []), mine.pit];
+  mine.pit = pit;
+  save();
+}
 async function mineTrip(args, me) {
+  if (args.new) await openMine(args, me);
+  else useMine(args.name);
   if (!bestOf('pickaxe') || lasts(bestOf('pickaxe')) < 40) await ops.gear({ tools: ['pickaxe'] }, me);
   if (count('torch') < 16) await ops.craft({ item: 'torch', count: 16 }, me).catch(() => check(me));
   await bring({ cobblestone: 8, stick: 4 }, me);
@@ -4641,11 +4698,7 @@ async function mineTrip(args, me) {
   const goal = Math.floor(clamp(args.y, -58, 60, deep ? -54 : 16));
   const days = Math.floor(clamp(args.days, 0, 3, 0));  // 0: a single gallery
   if (!mine.pit) {
-    const s = openGround(5, 10);
-    const e = new Vec3(s.x + 2, s.ground_y + 1, s.z + 2);
-    const h = readHouse(e);
-    const [dx, dz] = h ? [e.x - (h.x1 + h.x2) / 2, e.z - (h.z1 + h.z2) / 2] : [1, 0];
-    mine.pit = { ...short(e), way: Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 'east' : 'west') : dz > 0 ? 'south' : 'north', bottom: null, n: 0, path: [], dimension: plain(bot.game.dimension) };
+    mine.pit = newPit();
     save();
   }
   const m = mine.pit;
@@ -5358,7 +5411,7 @@ function myAreas() {
   });
   if (dim === 'overworld' && mine.houses.length > 1) out.houses = mine.houses.map((k, i) => `casa ${i + 1}${i ? '' : ' (a principal)'} x ${k.x}..${k.x + k.size - 1}, z ${k.z}..${k.z + k.size - 1}, chão y ${k.y}${k.roofed ? '' : ', em obra'}, a ${Math.round(away2({ x: k.x + (k.size >> 1), z: k.z + (k.size >> 1) }))} blocos`);
   const m = mine.pit;
-  if (m && m.dimension === dim) out.mine = `entrada ${m.x},${m.y},${m.z}${m.bottom ? `, fundo y ${m.bottom.y}, ${m.n} galerias (caminho com mine_map)` : ', ainda não cavada'}`;
+  if (m && m.dimension === dim) out.mine = `entrada ${m.x},${m.y},${m.z}${m.bottom ? `, fundo y ${m.bottom.y}, ${m.n} galerias (caminho com mine_map)` : ', ainda não cavada'}${mine.mines?.length ? `. Em uso: ${mineName()}. Outras: ${minesKnown().filter((k) => !k.in_use).map((k) => `${k.name} em ${k.entrance}`).join('; ')}` : ''}`;
   const fun = pastimeDue();
   if (fun) out.activity_today = fun;
   const junk = rubbishDue();
@@ -6455,7 +6508,7 @@ const ops = {
   async get_food({ count: want }, script) { return run('comida', (me) => getFood(Math.floor(clamp(want, 1, 64, 16)), me), script, 12 * 60 * 1000); },
   async build_farm(args, script) { return run('fazer a horta', (me) => growFarm(args, me), script, 15 * 60 * 1000); },
   async mine_trip(args, script) { return run('ir à mina', (me) => mineTrip(args, me), script, 75 * 60 * 1000); },
-  mine_map() { return { pit: mine.pit || 'ainda não tem mina', old: (mine.old_pits || []).map((m) => ({ entrance: `${m.x},${m.y},${m.z}`, bottom: m.bottom, galleries: m.n })) }; },
+  mine_map() { return { pit: mine.pit || 'ainda não tem mina', ...(mine.mines?.length ? { mines: minesKnown() } : {}), old: (mine.old_pits || []).map((m) => ({ entrance: `${m.x},${m.y},${m.z}`, bottom: m.bottom, galleries: m.n })) }; },
   async day() {
     if (job && !job.done) return { busy: job.name };
     if (!mine.home && !mine.homes.casa && !readHouse()) return { nothing_left: true };  // no place of her own yet: choosing it is not for a checklist
@@ -6464,8 +6517,8 @@ const ops = {
     if (!dayLeft().length || (night() && mine.day.slept === mine.day.n && !dayLeft().some((t) => /^(forno|mina)$/.test(t)))) return { nothing_left: true };
     return run('rotina', doDay, null, 90 * 60 * 1000);
   },
-  async build_plan({ x, y, z, layers, legend }, script) {
-    if (layers) { const design = { x, y, z, layers, legend }; readDesign(design); mine.design = design; save(); }
+  async build_plan({ x, y, z, layers, legend, asked_by }, script) {
+    if (layers) { const design = { x, y, z, layers, legend }; readDesign(design); artPlace(design, asked_by); mine.design = design; save(); }
     if (!mine.design) throw new Error('mande a planta: x, y, z, layers e legend');
     return run('construir a planta', (me) => buildDesign(mine.design, me), script, 15 * 60 * 1000);
   },

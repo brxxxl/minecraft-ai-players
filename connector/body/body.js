@@ -6707,7 +6707,8 @@ const ops = {
     if (!mine.design) throw new Error('mande a planta: x, y, z, layers e legend');
     return run('construir a planta', (me) => buildDesign(mine.design, me), script, 15 * 60 * 1000);
   },
-  async dig({ boxes, own_place, fill }, script) {
+  async dig({ boxes, own_place, fill, asked_by }, script) {
+    if (asked_by && !askedFor(asked_by)) throw new Error('asked_by é o nome do jogador que pediu, e ele precisa estar online');
     let left = cells(boxes, 512);
     const home_ = readHouse();
     const hers = own_place === true ? [] : left.map((p) => zoneOf(p, home_)).filter(Boolean);
@@ -6724,7 +6725,7 @@ const ops = {
       if (left.some((p) => { const b = bot.blockAt(p); return b && NATURAL.has(b.name) && !owns(b) && !mine.scaffold.includes(spot(p)) && (crust(p) ? underHome(p) && p.y < (mine.homes.casa?.y ?? p.y) - 1 : cellarOf(p)); })) throw new Error('esse chão fica embaixo das casas e não se tira: terra é longe daqui, de dia (collect), e o porão quem cava é o remodel');
       const ground = left.filter((p) => crust(p) && !owns(bot.blockAt(p)));
       if (ground.length && below()) throw new Error('isso abre a mina para a rua: ela tem uma saída só. climb_out leva você até a entrada');
-      if (ground.length && ringed(ground) > 0.6) throw new Error('isso deixa um buraco no chão, e chão não se cava: pedra e minério são com mine_trip, terra é com collect, caminho com build_path, trilho com rail. Para trocar o bloco do chão por outro, mande fill com o bloco novo');
+      if (ground.length && !asked_by && ringed(ground) > 0.6) throw new Error('isso deixa um buraco no chão, e chão não se cava: pedra e minério são com mine_trip, terra é com collect, caminho com build_path, trilho com rail. Para trocar o bloco do chão por outro, mande fill com o bloco novo. Se um jogador pediu para tirar esse terreno, mande asked_by com o nome dele');
     }
     return run('quebrar', async (me) => {
       const stays = async (p) => { await sleep(200); return !empty(bot.blockAt(p)); };  // the server took it
@@ -6738,7 +6739,7 @@ const ops = {
         progress = false;
         const later = [];
         const at = bot.entity.position.offset(0, 1.6, 0);
-        for (const p of left.sort((a, c) => a.distanceTo(at) - c.distanceTo(at))) {
+        for (const p of left.sort((a, c) => (asked_by ? c.y - a.y : 0) || a.distanceTo(at) - c.distanceTo(at))) {  // a hill comes down from its top
           check(me);
           const b = bot.blockAt(p);
           if (into && empty(b) && count(into)) { try { if (await place(into, p) && await stays(p)) { dug++; progress = true; } else later.push(p); } catch (e) { check(me); why = e.message; later.push(p); } continue; }

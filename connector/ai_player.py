@@ -276,8 +276,8 @@ ACT_TOOLS = [
      {"y": {"type": "integer"}, "days": {"type": "integer", "description": "0 = uma galeria (padrão); até 3 dias do jogo seguidos lá embaixo"}, "name": STR, "new": {"type": "boolean"}, "asked_by": STR, "x": NUM, "z": NUM}, []),
     ("dig", "Quebra os blocos das caixas dadas (até 512 posições) e pega o que cair. Precisa enxergar o bloco: até 4,5 blocos, sem nada sólido no meio (você anda até onde dá). "
      "Quebra qualquer bloco, de quem for: confira as coordenadas. A sua casa e a sua horta só com own_place. "
-     "Chão não se cava: o que deixaria buraco é recusado, a não ser com fill, que põe outro bloco no lugar.",
-     {"boxes": BOXES, "own_place": {"type": "boolean", "description": "true só para desmontar de propósito a sua casa ou horta"}, "fill": {"type": "string", "description": "bloco que entra no lugar de cada um, para consertar ou trocar o chão (dirt, cobblestone...)"}}, ["boxes"]),
+     "Chão não se cava: o que deixaria buraco é recusado, a não ser com fill, que põe outro bloco no lugar, ou com asked_by, quando um jogador online pediu para tirar um morro ou terreno: vai do topo para baixo, em partes de até 512.",
+     {"boxes": BOXES, "own_place": {"type": "boolean", "description": "true só para desmontar de propósito a sua casa ou horta"}, "fill": {"type": "string", "description": "bloco que entra no lugar de cada um, para consertar ou trocar o chão (dirt, cobblestone...)"}, "asked_by": STR}, ["boxes"]),
     ("collect", "Procura, quebra e pega blocos naturais de um tipo por perto (árvore, pedra, minério exposto).",
      {"block": STR, "count": {"type": "integer", "description": "1 a 64"}}, ["block", "count"]),
     ("pick_up", "Pega os itens caídos por perto.", {"radius": {"type": "integer"}}, []),

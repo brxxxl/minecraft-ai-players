@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -53,6 +54,9 @@ def rcon(command):
 
 
 home = tempfile.mkdtemp(prefix="ai-player-test-")
+state = os.path.join(ROOT, "test", "scenarios", f"{name}.json")  # what the player already knows when it comes in
+if os.path.exists(state):
+    shutil.copy(state, os.path.join(home, "body.json"))
 body = subprocess.Popen(["node", os.path.join(ROOT, "connector", "body", "body.js")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
                         env={**os.environ, "HOME": home, "MC_HOST": HOST, "MC_NAME": ME, "MC_PORT": str(PORT), "DEBUG": "1"})
 answers, events, last, failed = {}, queue.Queue(), 0, []

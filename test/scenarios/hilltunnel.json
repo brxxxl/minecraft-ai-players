@@ -1,0 +1,1 @@
+{"placed": {}, "machines": {}, "scaffold": [], "places": [], "chests": {}, "graves": [], "homes": {}, "pit": {"x": 2700, "y": -40, "z": 700, "way": "south", "dimension": "overworld", "bottom": {"x": 2700, "y": -52, "z": 712}, "n": 1, "path": [{"what": "escada", "from": "2700,-40,700", "to": "2700,-52,712", "day": 1}]}}

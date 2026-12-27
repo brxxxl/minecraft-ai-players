@@ -2359,7 +2359,7 @@ async function layTrack(t, me) {
   const atEnds = t === mine.rail ? await stations(t, me) : null;
   const cells = t.cells.map((c) => new Vec3(...c));
   const todo = () => cells.filter((p) => { const b = bot.blockAt(p); return b && !isRailBlock(b); });
-  const flat = (i) => i > 1 && i < cells.length - 2 && [-1, 1].every((k) => cells[i + k].y === cells[i].y) && (cells[i - 1].x === cells[i + 1].x || cells[i - 1].z === cells[i + 1].z);
+  const flat = (i) => t.depth ? i > 1 && i < cells.length - 2 && (cells[i - 1].x === cells[i + 1].x || cells[i - 1].z === cells[i + 1].z) : i > 1 && i < cells.length - 2 && [-1, 1].every((k) => cells[i + k].y === cells[i].y) && (cells[i - 1].x === cells[i + 1].x || cells[i - 1].z === cells[i + 1].z);
   // One in twenty pushes the cart, where she has the gold for it.
   const boost = [];
   for (let i = t.gap ? 2 : 4; i < cells.length - (t.gap ? 2 : 3); i++) if (flat(i) && (!boost.length || i - boost[boost.length - 1] >= gap)) boost.push(i);
@@ -2403,7 +2403,47 @@ async function layTrack(t, me) {
 
 // ---- a tunnel three wide and three high with a line down the middle: from inside her mine, or through a hill she stands in front of ----
 const LONGEST = 120;
-async function railTunnel({ direction, length, x, z }, me) {
+// The columns round a cell of it, three by three: not those on a side where the line goes up or down, which are the next cell's.
+function round3(t, i) {
+  const c = new Vec3(...t.cells[i]);
+  const off = [t.cells[i - 1], t.cells[i + 1]].filter((q) => q && q[1] !== c.y).map((q) => [q[0] - c.x, q[2] - c.z]);
+  return [0, -1, 1].flatMap((a) => [0, -1, 1].map((b) => [a, b])).filter(([a, b]) => !off.some(([u, v]) => (u && a === u) || (v && b === v))).map(([a, b]) => c.offset(a, 0, b));
+}
+// The heights to clear in a column of it: one more at the foot of a step, for the head.
+function tall(t, i, p) {
+  const c = t.cells[i];
+  const up = [t.cells[i - 1], t.cells[i + 1]].find((q) => q && q[1] > c[1]);
+  return up && (p.x - c[0]) * (up[0] - c[0]) + (p.z - c[2]) * (up[2] - c[2]) === 0 ? [2, 1, 0, 3] : [2, 1, 0];  // the top one last: seen only from below
+}
+const topAt = (x, z, y) => { for (let k = y + 60; k > y - 20; k--) { const b = bot.blockAt(new Vec3(x, k, z)); if (b && solid(b) && !TREE.test(b.name)) return k; } return null; };
+// One with a depth keeps that far under the ground, a step at a time, and at its end climbs out into the open.
+function follow(t, i) {
+  const [a, b, d, e] = [i - 1, i, i + 1, i + 2].map((k) => t.cells[k]);
+  if (!d || t.stepped >= i) return;
+  t.stepped = i;
+  const line = [a, b, d, e].filter(Boolean);
+  if (!line.every((q) => q[0] === line[0][0]) && !line.every((q) => q[2] === line[0][2])) return;  // no rail climbs in a bend
+  const end = t.cells[t.cells.length - 1];
+  const [here, out] = [topAt(d[0], d[2], b[1]), topAt(end[0], end[2], b[1])];
+  if (here === null) return;
+  const left = t.cells.length - 1 - i;
+  let s = 0;
+  if (out !== null && out + 1 - b[1] >= left) { t.climbs = true; if (b[1] > here) { t.cells = t.cells.slice(0, i + 1); return; } s = 1; }  // out already: it ends here
+  else if (!(i - (t.step || -9) < 3)) { const gap = here - t.depth - b[1]; s = gap >= 2 ? 1 : gap <= -2 ? -1 : 0; }
+  if (!s) return;
+  t.step = i;
+  for (let k = i + 1; k < t.cells.length; k++) t.cells[k][1] += s;
+}
+// Down the stairs of her mine to where a tunnel leaves them; a finished one is entered from the nearer end.
+async function toTunnel(t, p, me) {
+  if (!t.mouth) { if (bot.entity.position.y > p.y + 8) await intoMine(me); return; }
+  if (p.distanceTo(bot.entity.position) < 24 && Math.abs(p.y - bot.entity.position.y) < 6) return;
+  await outOfMine(me).catch(() => check(me));
+  const [m, end] = [t.mouth, t.cells[t.cells.length - 1]].map((c) => new Vec3(...c));
+  const q = t.done && end.distanceTo(bot.entity.position) < m.distanceTo(bot.entity.position) ? end : m;
+  await travel(q.x, q.y, q.z, me).catch(() => check(me));
+}
+async function railTunnel({ direction, length, x, z, depth }, me) {
   if (plain(bot.game.dimension) !== 'overworld') throw new Error('só no overworld');
   mine.tunnels = mine.tunnels || [];
   let t = mine.tunnels.find((q) => !q.done);
@@ -2414,34 +2454,54 @@ async function railTunnel({ direction, length, x, z }, me) {
     const way = direction ? sideOf(direction) : null;
     const deepHere = () => { const at = bot.entity.position.floored(); const top = surface(at.x, at.z, at.y + 40, 70); return top !== null && at.y < top - 5; };
     const hill = () => { const at = bot.entity.position.floored(); return way && [1, 2, 3, 4, 5, 6].some((k) => [0, 1, 2].every((h) => { const b = bot.blockAt(at.offset(way[0] * k, h, way[1] * k)); return solid(b) && NATURAL.has(b.name) && !/_leaves$/.test(b.name); })); };
-    if (!deepHere() && !hill() && !(await intoMine(me))) throw new Error('um túnel sai de dentro da sua mina (faça uma com mine_trip) ou de frente para um morro, virada para direction');
+    const low = Math.floor(clamp(depth, 0, 40, 0));
+    let axis = null;
+    let mouth = null;
+    if (low) {  // from the stairs of the mine, so far under its entrance
+      const s = mine.pit?.path?.find((l) => l.what === 'escada' && l.from === `${mine.pit.x},${mine.pit.y},${mine.pit.z}`);
+      if (!s || low < 4) throw new Error('com depth (4 a 40) o túnel sai da escada da sua mina: faça uma com mine_trip');
+      const [f, to] = [s.from, s.to].map((q) => new Vec3(...q.split(',').map(Number)));
+      if (f.y - to.y < low) throw new Error(`a escada da entrada só desce ${f.y - to.y} blocos: depth até aí`);
+      axis = [Math.sign(to.x - f.x), Math.sign(to.z - f.z)];
+      const p = f.offset(axis[0] * low, -low, axis[1] * low);
+      mouth = [f.x, f.y, f.z];
+      if (p.distanceTo(bot.entity.position) > 3) {
+        await outOfMine(me).catch(() => check(me));
+        await travel(f.x, f.y, f.z, me);
+        await walk(new goals.GoalBlock(p.x, p.y, p.z), 60000);
+      }
+    } else if (!deepHere() && !hill() && !(await intoMine(me))) throw new Error('um túnel sai de dentro da sua mina (faça uma com mine_trip) ou de frente para um morro, virada para direction');
     const at = bot.entity.position.floored();
     const legs = way ? [[way, Math.floor(clamp(length, 6, LONGEST, 32))]] : [[[Math.sign(+x - at.x), 0], Math.abs(Math.floor(+x) - at.x)], [[0, Math.sign(+z - at.z)], Math.abs(Math.floor(+z) - at.z)]].sort((a, b) => b[1] - a[1]).filter(([, n]) => n > 2);
-    if (!legs.length || legs.reduce((n, [, k]) => n + k, 0) > LONGEST) throw new Error(`até ${LONGEST} blocos por túnel, e pelo menos 6`);
+    if (axis && legs[0] && Math.abs(legs[0][0][0]) === Math.abs(axis[0]) && Math.abs(legs[0][0][1]) === Math.abs(axis[1])) { if (legs.length < 2) throw new Error('nessa direção ele correria em cima da escada da mina: escolha x e z mais para o lado'); legs.reverse(); }
+    const most = low ? 2 * LONGEST : LONGEST;
+    if (!legs.length || legs.reduce((n, [, k]) => n + k, 0) > most) throw new Error(`até ${most} blocos por túnel, e pelo menos 6`);
+    if (low && legs[legs.length - 1][1] < low + 6) throw new Error(`o fim do túnel sobe até o chão: o último trecho reto precisa de pelo menos ${low + 6} blocos, e aqui tem ${legs[legs.length - 1][1]}`);
     const cells = [];
     let c = at;
     for (const [d, n] of legs) for (let i = 0; i < n; i++) { c = c.offset(d[0], 0, d[1]); cells.push([c.x, c.y, c.z]); }
     cells.shift();
-    t = { asked: `${plainly(direction)},${length},${x},${z}`, cells, dug: 0, gap: 12, deep: true, done: false };
+    t = { asked: `${plainly(direction)},${length},${x},${z}`, cells, dug: 0, gap: 12, deep: true, done: false, ...(low ? { depth: low, mouth } : {}) };
     mine.tunnels.push(t);
     save();
   }
   const found = {};
   let stop = '';
   const first = new Vec3(...t.cells[Math.max(0, t.dug - 1)]);
-  if (t.dug < t.cells.length && first.distanceTo(bot.entity.position) > 6) { if (bot.entity.position.y > first.y + 8) await intoMine(me); await walk(new goals.GoalNear(first.x, first.y, first.z, 2), 90000).catch(() => check(me)); }
+  if (t.dug < t.cells.length && first.distanceTo(bot.entity.position) > 6) { await toTunnel(t, first, me); await walk(new goals.GoalNear(first.x, first.y, first.z, 2), 90000).catch(() => check(me)); }
   while (t.dug < t.cells.length && !stop) {
     check(me);
     await upkeep();
     stop = enough();
     if (stop) break;
+    if (t.depth) follow(t, t.dug);
     const c = new Vec3(...t.cells[t.dug]);
     if (whereIn(c) || (nextDoor(c, 1) && c.y > 55)) { stop = 'à frente fica uma casa ou horta: mude a direção'; break; }
-    const columns = [0, -1, 1].flatMap((a) => [0, -1, 1].map((b) => c.offset(a, 0, b)));  // all around the middle: a bend comes out as wide as the rest
+    const columns = round3(t, t.dug);  // all around the middle: a bend comes out as wide as the rest
     if (columns.some((p) => [0, 1, 2].some((h) => risky(p.offset(0, h, 0))) || /^(lava|water)$/.test(bot.blockAt(p.offset(0, -1, 0))?.name || ''))) { stop = 'água ou lava logo à frente'; break; }
     try {
       for (let again = 0; again < 12; again++) {  // gravel comes down as it is dug
-        const left = columns.flatMap((p) => [2, 1, 0].map((h) => p.offset(0, h, 0))).filter((p) => bot.blockAt(p)?.boundingBox !== 'empty');
+        const left = columns.flatMap((p) => tall(t, t.dug, p).map((h) => p.offset(0, h, 0))).filter((p) => bot.blockAt(p)?.boundingBox !== 'empty');
         if (!left.length) break;
         for (const p of left) { const b = bot.blockAt(p); if (!mayDig(b) && b.boundingBox !== 'empty') throw new Error(`${b.name} no caminho não é seu`); if (b.boundingBox !== 'empty') await dig(b); }
         await sleep(120);
@@ -2483,8 +2543,7 @@ function lineWear(t, from = 0, to = 1e9) {
     if (!b) { w.far++; return; }
     if (!isRailBlock(b)) w.rails++; else if (b.name === 'powered_rail' && !torchBy(c) && !endRail(t, c)) w.unlit++;
     if (!t.deep) return;
-    for (const a of [-1, 0, 1]) for (const d of [-1, 0, 1]) {
-      const p = c.offset(a, 0, d);
+    for (const p of round3(t, i)) {
       if (seen.has(key(p))) continue;
       seen.add(key(p));
       for (const h of [2, 1, 0]) { const q = bot.blockAt(p.offset(0, h, 0)); if (q && q.boundingBox !== 'empty' && NATURAL.has(q.name) && mayDig(q)) w.fill.push(q.position); if (/^(water|lava)$/.test(q?.name || '')) w.wet++; }
@@ -2513,8 +2572,8 @@ async function mendLine(t, me) {
     if (w.lamps.length > count('torch')) await bring({ torch: w.lamps.length }, me);
     if (w.holes.length > count('cobblestone')) await bring({ cobblestone: w.holes.length }, me);
     if (t.deep) {
-      if (bot.entity.position.y > mid.y + 8) await intoMine(me);
-      const gate = cells[i];  // by the near end of the leg: past a fall of gravel there is no way yet
+      const gate = cells[i];
+      await toTunnel(t, gate, me);  // by the near end of the leg: past a fall of gravel there is no way yet
       if (mid.distanceTo(bot.entity.position) > 12) await walk(new goals.GoalNear(gate.x, gate.y, gate.z, 3), 90000);
     } else if (mid.distanceTo(bot.entity.position) > 20) await travel(mid.x, mid.y, mid.z, me);
     w = lineWear(t, i, i + LEG);

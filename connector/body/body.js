@@ -433,10 +433,10 @@ async function walk(goal, ms = 60000, again = true) {
   let wedged = false;
   let at = me.entity.position.clone();
   let since = Date.now();
-  const timer = setTimeout(() => { if (bot === me) me.pathfinder.setGoal(null); }, ms);
+  const timer = setTimeout(() => me.pathfinder.setGoal(null), ms);
   let fight = null;
   const watch = setInterval(() => {
-    if (bot !== me) return;
+    if (bot !== me) { me.pathfinder.setGoal(null); return; }  // she left the game: nothing would ever end the walk of a body that is gone
     if (!fight && !fighting && !caring && !dodging && ready && me.game.gameMode === 'survival' && !wet(me.entity.position) && foe()) fight = upkeep().finally(() => { fight = null; });  // hit back first, then go on
     if (me.entity.position.distanceTo(at) > 0.4 || me.targetDigBlock || fight) { at = me.entity.position.clone(); since = Date.now(); }
     else if (Date.now() - since > 7000) { wedged = true; me.pathfinder.setGoal(null); }

@@ -64,6 +64,8 @@ answers, events, last, failed = {}, queue.Queue(), 0, []
 
 def read():
     for line in body.stdout:
+        if not line.startswith("{"):  # a library printing
+            continue
         msg = json.loads(line)
         (answers[msg["id"]] if "id" in msg else events).put(msg)
 

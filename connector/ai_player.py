@@ -1524,7 +1524,8 @@ class Player:
             *([f"## Recado do seu amigo que acompanha\n{self.nudge}"] if self.nudge else []),
             "Siga a sua vida no survival: faça o próximo passo do seu plano agora, com as ferramentas. Plano terminado ou sem graça: invente outra coisa e "
             f"comece já. Nunca fique parada, só se {OPERATOR} mandou parar. messages vazio, a não ser que valha muito a pena falar."]
-        if not people:
+        idea = "" if people else self.nudge
+        if idea:
             self.nudge = ""
         self.renew()
         head = lambda: ["## Seu plano", self.memory.plan] if self.memory.session else [self.memory.prompt()]
@@ -1545,6 +1546,8 @@ class Player:
                 self.preparing = False
         self.budget.charge()
         self.memory.chat += [{"t": t, "from": n, "msg": m} for t, n, m in batch if n]
+        if answer is None and idea and not self.nudge:  # the turn ended early: the word is not lost
+            self.nudge = idea
         if answer is None and self.cut:
             if people:
                 self.unanswered = ([(t, n, m, done or self.ordered) for t, n, m, done in owed] + [(t, n, m, self.ordered) for t, n, m in batch if n])[-6:]

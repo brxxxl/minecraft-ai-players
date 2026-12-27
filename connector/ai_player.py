@@ -174,7 +174,7 @@ if ME["account"] == "microsoft" and not LOGIN and not os.path.isdir(ACCOUNT_DIR)
 OPERATORS = INFO["operators"]
 OPERATOR = OPERATORS[0] if OPERATORS else "quem cuida do servidor"
 SERVER.setdefault("port", INFO["port"])
-SERVER["plugins"] = [*SERVER["plugins"], *(k for k, n in {"essentials": "Essentials", "slimefun": "Slimefun"}.items() if n in INFO["plugins"])]
+SERVER["plugins"] = [*SERVER["plugins"], *(k for k, n in {"essentials": "Essentials", "slimefun": "Slimefun", "carttrain": "CartTrain"}.items() if n in INFO["plugins"])]
 
 NUM, STR = {"type": "number"}, {"type": "string"}
 BOXES = {"type": "array", "description": "caixas de blocos, cada uma com os dois cantos incluídos; um bloco só = cantos iguais",
@@ -308,8 +308,8 @@ ACT_TOOLS = [
     ("nether_trip", "Viagem ao Nether por quartzo, ida e volta sozinha: se prepara, faz o portal se não houver, minera nether_quartz_ore à vista e volta para casa. "
      "Pede 3 peças de armadura, picareta, espada e comida.", {"count": {"type": "integer", "description": "quantos quartz, 8 a 192, padrão 64"}}, []),
     ("rail", "Trilho de minecart. construir: da sua casa até a entrada da sua mina, ou até x e z (até 90 blocos), escolhendo por onde passa e fazendo os trilhos com cobre "
-     "(6 copper_ingot e 1 stick fazem 16). Começa atrás da casa e não corre pela rua nem pelo caminho. Cada ponta ganha uma estação pronta: rampinha, batente que segura o carrinho, botão no batente que dá a partida, plataforma e luz (1 powered_rail por ponta); num trilho que já existe, construir põe as estações. andar: vai de minecart (5 iron_ingot) de uma ponta à outra. tirar: recolhe o trilho inteiro. construir de novo conserta o que faltar; a rotina também faz.",
-     {"action": {"type": "string", "enum": ["construir", "andar", "tirar"]}, "x": NUM, "z": NUM}, ["action"]),
+     "(6 copper_ingot e 1 stick fazem 16). Começa atrás da casa e não corre pela rua nem pelo caminho. Cada ponta ganha uma estação pronta: rampinha, batente que segura o carrinho, botão no batente que dá a partida, plataforma e luz (1 powered_rail por ponta); num trilho que já existe, construir põe as estações. andar: vai de minecart (5 iron_ingot) de uma ponta à outra, ou no seu trem, se tiver um. trem: monta na linha um trem a carvão, com fornalha, baú e seats lugares (padrão 2), ligados com corrente: gasta 5 iron_ingot por carrinho, 1 furnace, 1 chest, uns 2 iron_ingot por corrente e 4 ou mais coal. tirar: recolhe o trilho inteiro. construir de novo conserta o que faltar; a rotina também faz.",
+     {"action": {"type": "string", "enum": ["construir", "andar", "trem", "tirar"]}, "x": NUM, "z": NUM, "seats": {"type": "integer"}}, ["action"]),
     ("rail_tunnel", "Túnel 3x3 com trilho no meio: escava, faz o chão onde falta, ilumina, põe rail e um powered_rail com redstone_torch a cada 12 blocos. Sai de dentro da sua mina, ou atravessa um morro à sua frente. "
      "direction (norte, sul, leste, oeste) com length (6 a 120), ou x e z de onde quer chegar (faz a curva). Sem nada, continua o que ficou pela metade ou conserta os que já tem (a rotina também faz). Leve picareta boa, torch e copper_ingot ou iron_ingot; "
      "gold_ingot e redstone para os powered_rail. Depois, rail andar.", {"direction": STR, "length": {"type": "integer"}, "x": NUM, "z": NUM}, []),

@@ -1,0 +1,26 @@
+# A coal train on a line of its own (needs the CartTrain plugin, and PLUGINS=carttrain): built from the parts, ridden there and back, taken away.
+X, Z = 1700, 560
+rcon(f"forceload add {X - 8} {Z - 8} {X + 60} {Z + 8}")
+rcon("difficulty peaceful"); rcon("time set day"); rcon(f"gamemode survival {ME}"); rcon(f"minecraft:clear {ME}")
+for kind in ("minecart", "chest_minecart", "furnace_minecart", "item"):
+    rcon(f"minecraft:kill @e[type={kind},x={X - 8},y=-64,z={Z - 8},dx=70,dy=30,dz=16]")
+rcon(f"fill {X - 8} -60 {Z - 8} {X + 60} -50 {Z + 8} air")
+rcon(f"fill {X - 8} -61 {Z - 8} {X + 60} -61 {Z + 8} grass_block")
+rcon(f"fill {X + 3} -60 {Z - 8} {X + 50} -54 {Z + 8} dirt")
+for item in ("diamond_pickaxe", "diamond_shovel", "bread 32", "torch 32", "iron_ingot 64", "gold_ingot 12", "redstone 8", "stick 16", "crafting_table", "oak_planks 16", "cobblestone 40", "coal 20"):
+    rcon(f"minecraft:give {ME} {item}")
+rcon(f"minecraft:tp {ME} {X} -60 {Z}")
+time.sleep(4)
+r = call("rail_tunnel", _t=300, direction="leste", length=40)
+check("a line", r.get("finished"), r)
+r = call("rail", _t=200, action="trem", seats=2)
+check("built", "built" in r, r)
+print(rcon("train list"))
+r = call("rail", _t=150, action="andar")
+check("rides there", r.get("rode", 0) > 20 and r.get("by") == "trem", r)
+print(rcon("train list"))
+r = call("rail", _t=150, action="andar")
+check("and back", r.get("rode", 0) > 20 and r.get("by") == "trem", r)
+print(rcon("train list"))
+r = call("rail", _t=60, action="trem")
+check("no second one", "já tem" in str(r), r)

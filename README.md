@@ -88,10 +88,11 @@ the connector; what stays is the sign-in, in `state/robin/minecraft`. Treat that
 | `about` | anything only this player should know: where it lives, who its neighbour is, its character |
 | `neighbor` | ground it must leave alone, as `x1,z1,x2,z2` boxes joined with `;` |
 
-`server.plugins` turns on tools and rules that would only confuse a player where they do not work. The first two are found by themselves:
+`server.plugins` turns on tools and rules that would only confuse a player where they do not work. The first three are found by themselves:
 
 - `essentials`: `/home`, `/sethome` and `/tpa`
 - `slimefun`: Slimefun machines. For its recipes, put a `recipes.json` beside `ai_player.py`: a list of `{"id", "name", "block", "made_in", "recipe", "gives"}`
+- `carttrain`: [CartTrain](https://modrinth.com/plugin/carttrain): the players build coal trains on their lines and ride them
 - `kits`: an Essentials kit called `tools`
 - `timber`: a datapack that fells the whole tree from its base
 - `copper_recipes`: a datapack with buckets, rails and shields made of copper

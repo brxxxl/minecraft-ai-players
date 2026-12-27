@@ -2174,12 +2174,14 @@ async function castRails(n, me) {
 }
 
 const isRailBlock = (b) => /rail$/.test(b?.name || '') && b.boundingBox === 'empty';
-async function railWork({ action, x, z }, me) {
+async function railWork({ action, x, z, seats }, me) {
   if (plain(bot.game.dimension) !== 'overworld') throw new Error('só no overworld');
   if (action === 'andar') return rideCart(me);
+  if (action === 'trem') return trainWork(seats, me);
   if (/^(tirar|remover)$/.test(action || '')) {
     if (!mine.rail) throw new Error('você não tem trilho');
     let out = 0;
+    if (mine.train && trainTrack() === mine.rail) out = await takeTrain(mine.rail.cells.map((c) => new Vec3(...c)), me);
     for (const c of mine.rail.cells) {
       check(me);
       const p = new Vec3(...c);
@@ -2522,6 +2524,7 @@ const allTracks = () => [mine.rail, ...(mine.tunnels || []).filter((t) => t.dug)
 
 async function rideCart(me) {
   if (!allTracks().length) throw new Error('você ainda não tem trilho: rail construir');
+  if (mine.train) { const line = trainTrack().cells.map((c) => new Vec3(...c)); if (await findTrain(line, me)) return rideTrain(line, me); }
   const near_ = (t) => Math.min(...[t.cells[0], t.cells[t.cells.length - 1]].map((c) => new Vec3(...c).distanceTo(bot.entity.position)));
   const track = allTracks().sort((a, b) => near_(a) - near_(b))[0];
   await bring({ minecart: 1 }, me);
@@ -2575,6 +2578,192 @@ async function rideCart(me) {
   if (c2) { await walk(new goals.GoalNear(c2.position.x, c2.position.y, c2.position.z, 2), 8000).catch(() => check(me)); for (let i = 0; i < 12 && c2.isValid; i++) { await bot.lookAt(c2.position.offset(0, 0.3, 0), true); bot.attack(c2); await sleep(250); } await sleep(500); await pickUp(5, me); }
   const short_ = last.distanceTo(cells[cells.length - 1]) > 4;
   return { rode: Math.round(started.distanceTo(last)), at: short(bot.entity.position), minecart_back: !!count('minecart'), ...(short_ ? { stopped_halfway: 'o carrinho perdeu força: faltam powered_rail no meio da linha (6 gold_ingot, 1 redstone e 1 stick fazem 6, e um redstone_torch para cada). Com eles, rail construir põe no lugar' } : {}) };
+}
+
+// ---- a train of the CartTrain plugin: a furnace cart, a chest cart with coal and seats, linked with chains. It stays on the line ----
+const CARTS = /^(furnace_minecart|chest_minecart|minecart)$/;
+const lineCarts = (cells, r = 48) => Object.values(bot.entities).filter((e) => CARTS.test(e.name || '') && e.position.distanceTo(bot.entity.position) < r && cells.some((c) => Math.hypot(c.x + 0.5 - e.position.x, c.z + 0.5 - e.position.z) < 1.2 && Math.abs(c.y - e.position.y) < 1.6));
+const cartsOn = (cells, name) => lineCarts(cells).filter((e) => e.name === name);
+// A place beside the line from where she reaches p, off the rails: a cart she touches rolls away.
+async function besideLine(cells, p, me) {
+  const on = new Set(cells.map((c) => `${c.x},${c.z}`));
+  const free = (q) => !on.has(`${q.x},${q.z}`) && empty(bot.blockAt(q)) && empty(bot.blockAt(q.offset(0, 1, 0))) && solid(bot.blockAt(q.offset(0, -1, 0)));
+  const spots = [];
+  for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) for (const y of [0, 1, -1]) { const q = p.offset(x, y, z); if (Math.abs(x) + Math.abs(z) && free(q)) spots.push(q); }
+  spots.sort((a, b) => a.distanceTo(p) - b.distanceTo(p) || a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position));
+  if (p.distanceTo(bot.entity.position) > 10) await travel(p.x, p.y, p.z, me).catch(() => check(me));
+  for (const q of spots.slice(0, 4)) { await stand(q, me); if (Math.hypot(q.x + 0.5 - bot.entity.position.x, q.z + 0.5 - bot.entity.position.z) < 0.7) return; }
+  throw new Error('não achei onde ficar de pé ao lado do trilho');
+}
+async function madeFor(name, n, parts, me) {
+  await bring({ [name]: n }, me);
+  if (count(name) >= n) return;
+  if (parts) await parts(n - count(name));
+  await ops.craft({ item: name, count: n - count(name) }, me).catch((e) => { check(me); if (count(name) < n) throw new Error(`para o trem falta ${n - count(name)} ${name}: ${e.message}`); });
+}
+const touchCart = (e) => bot.activateEntityAt(e, e.position.offset(0, 0.4, 0));  // the game takes only the click that says where on the cart
+async function openCart(e) {
+  const opened = new Promise((ok, no) => { const t = setTimeout(() => no(new Error('o carrinho com baú não abriu')), 5000); bot.once('windowOpen', (w) => { clearTimeout(t); ok(w); }); });
+  await touchCart(e);
+  return opened;
+}
+async function buildTrain(track, seats, me) {
+  const cells = track.cells.map((c) => new Vec3(...c));
+  const at = bot.entity.position;
+  if (cells[cells.length - 1].distanceTo(at) < cells[0].distanceTo(at)) cells.reverse();
+  const n = seats + 2;
+  if (cells.length < n * 2 + 4) throw new Error(`a linha é curta para um trem de ${n} carrinhos`);
+  me.progress = 'juntando as peças do trem';
+  const have = (name) => count(name) + inChests(name, 64);
+  const fuel = ['coal', 'charcoal'].find((k) => have(k) >= 4);
+  if (!fuel) throw new Error('para o trem falta carvão: pelo menos 4 coal ou charcoal');
+  const carts = seats + (have('furnace_minecart') ? 0 : 1) + (have('chest_minecart') ? 0 : 1);
+  await madeFor('minecart', carts, (k) => bring({ iron_ingot: 5 * k }, me), me);
+  if (!have('furnace_minecart')) await madeFor('furnace', 1, null, me);
+  await madeFor('furnace_minecart', 1, null, me);
+  if (!have('chest_minecart')) await madeFor('chest', 1, null, me);
+  await madeFor('chest_minecart', 1, null, me);
+  const chain = ['iron_chain', 'copper_chain'].find((k) => count(k) >= n - 1 || have(k) >= n - 1) || 'iron_chain';
+  await madeFor(chain, n - 1, async (k) => { await bring({ iron_ingot: k + Math.ceil((2 * k) / 9), iron_nugget: 2 * k }, me); if (count('iron_nugget') < 2 * k) await ops.craft({ item: 'iron_nugget', count: 2 * k - count('iron_nugget') }, me).catch(() => check(me)); }, me);
+  await bring({ [fuel]: Math.min(32, have(fuel)) }, me);
+  // Near the end she is at, on straight plain rail, the furnace ahead and the seats behind.
+  await besideLine(cells, cells[4], me);
+  const straight = (i) => i > 1 && i < cells.length - 2 && bot.blockAt(cells[i])?.name === 'rail' && [-1, 1].every((k) => cells[i + k].y === cells[i].y) && (cells[i - 1].x === cells[i + 1].x || cells[i - 1].z === cells[i + 1].z) && cells[i - 1].y === cells[i].y;
+  let spots = null;
+  for (let i = 2; i < Math.min(24, cells.length - 4) && !spots; i++) {
+    const s = [];
+    for (let k = i; k < cells.length - 3 && s.length < n && (!s.length || k - s[s.length - 1] < 4); k++) if (straight(k) && (!s.length || k - s[s.length - 1] > 1)) s.push(k);
+    if (s.length === n) spots = s;
+  }
+  if (!spots) throw new Error('não achei um pedaço reto da linha para montar o trem');
+  const names = [...Array(seats).fill('minecart'), 'chest_minecart', 'furnace_minecart'];
+  const made = [];
+  try {
+    for (const [k, i] of spots.entries()) {
+      check(me);
+      me.progress = `trem: carrinho ${k + 1}/${n}`;
+      const p = cells[i];
+      const before = new Set(lineCarts(cells).map((e) => e.id));
+      await besideLine(cells, p, me);
+      await bot.equip(itemNamed(names[k]), 'hand');
+      await bot.lookAt(p.offset(0.5, 0.1, 0.5), true);
+      await bot.activateBlock(bot.blockAt(p), new Vec3(0, 1, 0));
+      let e = null;
+      for (let t = 0; t < 15 && !e; t++) { await sleep(100); e = lineCarts(cells).find((q) => !before.has(q.id) && q.name === names[k]); }
+      if (!e) throw new Error(`o ${names[k]} não ficou no trilho`);
+      made.push(e);
+      if (!k) continue;
+      for (let t = 0; t < 3; t++) {
+        const chains = count(chain);
+        await bot.equip(itemNamed(chain), 'hand');
+        for (const q of [made[k - 1], e]) { await bot.lookAt(q.position.offset(0, 0.4, 0), true); await touchCart(q); await sleep(350); }
+        await sleep(300);
+        if (count(chain) < chains) break;
+        if (t === 2) throw new Error('a corrente não ligou os carrinhos');
+      }
+    }
+    const tender = made[seats];
+    await emptyHand();
+    await besideLine(cells, tender.position.floored(), me);
+    const box = await openCart(tender);
+    try { for (const i of slotsOf(box).filter((q) => q && idOf(q) === fuel && q.slot >= box.inventoryStart)) await click(i.slot, 0, 1); } finally { bot.closeWindow(box); await sleep(200); }
+  } catch (e) {  // nothing of a half made train stays on the line
+    for (const c of made) await breakCart(c, cells).catch(() => {});
+    await pickUp(6, me).catch(() => {});
+    throw e;
+  }
+  mine.train = { at: short(made[seats].position), seats };
+  save();
+  return { built: `${n} carrinhos: fornalha, baú com carvão e ${seats} para sentar`, note: 'rail andar leva você nele; quem quiser senta num carrinho livre. O trem fica na linha: carvão, ponha no baú dele' };
+}
+async function breakCart(c, cells) {
+  for (let i = 0; i < 20 && c.isValid; i++) {
+    if (c.position.distanceTo(bot.entity.position) > 3.5) await walk(new goals.GoalNear(c.position.x, c.position.y, c.position.z, 2), 8000).catch(() => {});
+    await bot.lookAt(c.position.offset(0, 0.3, 0), true); bot.attack(c); await sleep(300);
+  }
+}
+const trainAt = () => { const a = mine.train?.at; return a ? new Vec3(a.x ?? a[0], a.y ?? a[1], a.z ?? a[2]) : null; };
+async function findTrain(cells, me) {
+  if (!mine.train) return null;
+  const p = trainAt();
+  if (p && p.distanceTo(bot.entity.position) > 12) await travel(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z), me).catch(() => check(me));
+  await sleep(500);
+  const engine = cartsOn(cells, 'furnace_minecart')[0];
+  if (!engine) { mine.train = null; save(); return null; }
+  return engine;
+}
+async function takeTrain(cells, me) {
+  if (!await findTrain(cells, me)) return 0;
+  const all_ = lineCarts(cells, 24);
+  for (const c of all_) { check(me); await besideLine(cells, c.position.floored(), me).catch(() => check(me)); await breakCart(c, cells); await pickUp(5, me); }
+  mine.train = null;
+  save();
+  return all_.length;
+}
+const trainTrack = () => { const p = trainAt(); return allTracks().sort((a, b) => { const d = (t) => Math.min(...t.cells.map((c) => new Vec3(...c).distanceTo(p))); return d(a) - d(b); })[0]; };
+async function trainWork(seats, me) {
+  if (!HAS('carttrain')) throw new Error('este servidor não tem trens');
+  const lines = allTracks();
+  if (!lines.length) throw new Error('você ainda não tem trilho: rail construir');
+  if (mine.train && await findTrain(trainTrack().cells.map((c) => new Vec3(...c)), me)) throw new Error(`você já tem um trem na linha, em ${Object.values(short(bot.entity.position)).join(' ')}: rail andar leva você nele`);
+  const away = (t) => Math.min(...[t.cells[0], t.cells[t.cells.length - 1]].map((c) => new Vec3(...c).distanceTo(bot.entity.position)));
+  return buildTrain(lines.sort((a, b) => away(a) - away(b))[0], Math.floor(clamp(seats, 1, 6, 2)), me);
+}
+async function rideTrain(cells, me) {
+  const seat = cartsOn(cells, 'minecart').sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position)).find((e) => !Object.values(bot.entities).some((q) => q.type === 'player' && q !== bot.entity && q.position.distanceTo(e.position) < 0.9));
+  if (!seat) throw new Error('o trem está sem lugar livre para sentar');
+  const spotOf = (v) => cells.reduce((b, q, n) => (q.offset(0.5, 0, 0.5).distanceTo(v) < cells[b].offset(0.5, 0, 0.5).distanceTo(v) ? n : b), 0);
+  if (spotOf(seat.position) > cells.length / 2) cells = [...cells].reverse();
+  await besideLine(cells, seat.position.floored(), me);
+  await emptyHand();
+  bot.clearControlStates();
+  await bot.activateEntityAt(seat, seat.position.offset(0, 0.4, 0));
+  for (let i = 0; i < 15 && !bot.vehicle; i++) await sleep(100);
+  const keys = (forward, backward) => bot._client.write('player_input', { inputs: { forward, backward, left: false, right: false, jump: false, shift: false, sprint: false } });
+  const where = () => (bot.vehicle?.position || bot.entity.position).clone();
+  const from = where();
+  let far = spotOf(from);
+  const began = Date.now();
+  try {
+    if (!bot.vehicle) throw new Error('não consegui sentar no trem');
+    bot.physicsEnabled = false;
+    let last = from;
+    let still = 0;
+    let turns = 0;
+    let down = false;
+    while (bot.vehicle && Date.now() - began < 120000) {
+      check(me);
+      me.progress = 'andando de trem';
+      const here = where();
+      const i = spotOf(here);
+      const to = cells[Math.min(i + 2, cells.length - 1)];
+      const back = cells[Math.max(0, Math.min(i, cells.length - 3))];
+      const yaw = Math.atan2(-(to.x - back.x), -(to.z - back.z));
+      bot._client.write('look', { yaw: 180 - (yaw * 180) / Math.PI, pitch: 0, flags: { onGround: true, hasHorizontalCollision: false } });
+      if (!down) { await sleep(150); keys(true, false); down = true; }  // the train goes the way she looks when W goes down
+      if (i < far - 2 && turns < 2) {  // the wrong way: stop, and off again
+        turns++;
+        keys(false, true);
+        for (let k = 0; k < 40; k++) { const a = where(); await sleep(250); if (where().distanceTo(a) < 0.02) break; }
+        keys(false, false); down = false; far = spotOf(where()); continue;
+      }
+      far = Math.max(far, i);
+      await sleep(250);
+      const now = where();
+      still = now.distanceTo(last) < 0.03 ? still + 1 : 0;
+      last = now;
+      if (still >= (last.distanceTo(from) > 3 ? 6 : 24)) break;
+    }
+    keys(false, true);  // S puts the furnace out
+    await sleep(600);
+    keys(false, false);
+  } finally { await getOff(); }
+  const end = bot.entity.position.clone();
+  const engine = cartsOn(cells, 'furnace_minecart')[0];
+  if (engine) { mine.train.at = short(engine.position); save(); }
+  const rode = Math.round(end.distanceTo(from));
+  if (rode < 3) throw new Error('o trem não saiu do lugar: confira se há carvão no carrinho com baú e se o trilho está livre');
+  return { rode, by: 'trem', at: short(end), ...(far < cells.length - 14 ? { stopped_halfway: 'parou antes do fim: pode ter acabado o carvão, ou há um powered_rail apagado ou outro trem na frente' } : {}) };
 }
 
 // ---- models to look at before a free build: whole small drawings in the letters of build_plan, to copy, stretch and dress up ----

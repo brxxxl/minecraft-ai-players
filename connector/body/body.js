@@ -3600,8 +3600,10 @@ async function closeGround(me, v = mine.yard, sure = false) {  // sure: it is kn
       if (sure || (ring.length && ring.filter(earth).length / ring.length > 0.5)) fill.push(...list);
     }
   }
-  v.holes = far;
-  if (!fill.length) { save(); return; }
+  const todo = new Map(fill.map((p) => [key(p), [p.x, p.y, p.z, v.holes.find((h) => h[0] === p.x && h[1] === p.y && h[2] === p.z)?.[3] || 0]]));
+  v.holes = [...far, ...todo.values()];  // each stays on the list until it is closed: she may be called away halfway
+  save();
+  if (!fill.length) return;
   me.progress = `fechando o chão, ${fill.length} buracos`;
   if (count('dirt') < fill.length) await bring({ dirt: fill.length }, me).catch(() => check(me));
   const c = mine.homes.casa || fill[0];
@@ -3611,8 +3613,10 @@ async function closeGround(me, v = mine.yard, sure = false) {  // sure: it is kn
   for (const p of fill) {
     check(me);
     let done = !empty(bot.blockAt(p));
-    if (!done && count('dirt')) done = await place('dirt', p).then((r) => { if (r !== false) disown(p); return r !== false; }, () => { check(me); return false; });
-    if (!done) v.holes.push([p.x, p.y, p.z]);
+    if (!done && !count('dirt')) break;
+    const h = todo.get(key(p));
+    if (!done) done = await place('dirt', p).then((r) => { if (r !== false) disown(p); return r !== false; }, () => { check(me); return false; });
+    if (done) v.holes = v.holes.filter((q) => q !== h); else h[3]++;
   }
   save();
 }
@@ -3641,7 +3645,7 @@ async function mendGround(me) {
   const v = mine.blasts;
   if (!v?.holes.length || night() || plain(bot.game.dimension) !== 'overworld' || bot.game.gameMode !== 'survival') return 0;
   const id = (h) => h.slice(0, 3).join();
-  const tries = new Map(v.holes.map((h) => [id(h), h[3] || 0]));
+  const was = v.holes.length;
   for (const g of groups(v.holes.map(([x, y, z]) => ({ p: new Vec3(x, y, z) })))) {
     check(me);
     if (night()) break;
@@ -3649,12 +3653,12 @@ async function mendGround(me) {
     if (g[0].p.distanceTo(bot.entity.position) > 30) await travel(g[0].p.x, null, g[0].p.z, me).catch(() => check(me));
     const roofed = (p) => { for (let y = 1; y <= 40; y++) { const b = bot.blockAt(p.offset(0, y, 0)); if (solid(b) && !TREE.test(b.name)) return true; } return false; };
     v.holes = v.holes.filter(([x, y, z]) => { const p = new Vec3(x, y, z); return p.distanceTo(bot.entity.position) > 40 || !roofed(p); });  // built over since, or filled above: left as it is
-    await closeGround(me, v, true);
-    for (const h of v.holes) if (g.some(({ p }) => id(h) === `${p.x},${p.y},${p.z}`)) h[3] = tries.get(id(h)) + 1; else h[3] = h[3] ?? tries.get(id(h));
+    const open = () => v.holes.some((h) => g.some(({ p }) => id(h) === `${p.x},${p.y},${p.z}`));
+    for (let k = 0; k < 2 && open() && !night(); k++) await closeGround(me, v, true);  // one she could not reach may do from another side
   }
   v.holes = v.holes.filter((h) => !(h[3] >= 3));  // out of reach three times over: let it be
   save();
-  return tries.size - v.holes.length;
+  return was - v.holes.length;
 }
 const PASTIMES = { duelo: 'lutar com a outra IA', briga: 'puxar briga com um jogador', explorar: 'procurar estruturas', construir: 'uma obra a seu gosto', pescar: 'pescar', convivio: 'visitar a outra IA ou um jogador e passar um tempo junto', presente: 'levar um presente a alguém', cavalgar: 'domar um cavalo ou passear com o seu', nether: 'abrir o portal e buscar quartzo no Nether', trilho: 'fazer um trilho até a mina, ou andar nele' };
 function pastimeDue() {

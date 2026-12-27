@@ -16,6 +16,7 @@ check("enchanted pickaxe digs", "iterable" not in str(r) and "passed" in rcon(f"
 call("home", action="set", name="casa")
 r = call("build_farm", _t=150, x=X, z=Z)
 check("farm", r.get("finished") is not False and r.get("ok"), r)
+FX, FZ = r["farm"]["center"]["x"], r["farm"]["center"]["z"]
 
 
 def holes():
@@ -27,8 +28,8 @@ def holes():
 
 before = holes()
 rcon("difficulty easy")
-rcon(f"minecraft:tp {ME} {X + 14} -60 {Z}")
-rcon(f"summon creeper {X + 6} -60 {Z} {{NoAI:1b,ignited:1b,Fuse:30}}")
+rcon(f"minecraft:tp {ME} {FX - 9} -60 {FZ - 14}")
+rcon(f"summon creeper {FX - 1} -60 {FZ - 9} {{NoAI:1b,ignited:1b,Fuse:30}}")
 time.sleep(5)
 rcon("difficulty peaceful")
 hurt = holes()
@@ -36,3 +37,24 @@ check("it left a crater", hurt > before + 8, f"{before} -> {hurt}")
 r = call("harvest", _t=150)
 after = holes()
 check("the crater is closed", after <= before, f"{hurt} -> {after}: {r}")
+
+# Called away halfway, the rest of the hole stays on the list.
+import threading
+rcon("difficulty easy")
+rcon(f"minecraft:tp {ME} {FX - 17} -60 {FZ - 4}")
+rcon(f"summon creeper {FX - 9} -60 {FZ - 1} {{NoAI:1b,ignited:1b,Fuse:30}}")
+time.sleep(5)
+rcon("difficulty peaceful")
+hurt = holes()
+t = threading.Thread(target=call, args=("harvest",), kwargs={"_t": 100})
+t.start()
+for _ in range(60):
+    if holes() < hurt - 1:
+        break
+    time.sleep(.3)
+call("stop")
+t.join()
+half = holes()
+r = call("harvest", _t=100)
+after = holes()
+check("closed after an interruption", before < half < hurt and after <= before, f"{hurt} -> {half} -> {after}: {r}")

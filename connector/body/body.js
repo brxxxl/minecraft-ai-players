@@ -4,6 +4,16 @@
 // anti-grief lock: dig, build, chests, machines, items and animals are all free. What picks its own targets (walking,
 // collect, tunnels) still goes for natural terrain and her own blocks, so she does not eat a house by accident.
 const fs = require('fs');
+// Newer servers send enchantments as { enchantments: [{ id, level }] }, which the library hands on as if it were its own list: digging with such a tool then fails.
+{
+  const items = require('prismarine-item');
+  require.cache[require.resolve('prismarine-item')].exports = Object.assign((registry) => {
+    const Item_ = items(registry);
+    const { get, set } = Object.getOwnPropertyDescriptor(Item_.prototype, 'enchants');
+    Object.defineProperty(Item_.prototype, 'enchants', { configurable: true, set, get() { const e = get.call(this); return Array.isArray(e) ? e : (e?.enchantments || []).map(({ id, level }) => ({ name: (registry.enchantments[id] || registry.enchantmentsArray?.find((k) => k.id === id))?.name || '', lvl: level })); } });
+    return Item_;
+  }, items);
+}
 const mineflayer = require('mineflayer');
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
 const { Vec3 } = require('vec3');
@@ -134,6 +144,7 @@ function connect() {
   const me = bot = mineflayer.createBot({ host: process.env.MC_HOST || '127.0.0.1', port: Number(process.env.MC_PORT || 25565), username: NAME, version: VERSION, ...ACCOUNT, checkTimeoutInterval: 60000, viewDistance: 6 });
   me.loadPlugin(pathfinder);
   defend(me);
+  watchBlasts(me);
   me._client.on('show_dialog', (d) => { if (JSON.stringify(d).includes(LOGIN)) answerLogin(me); });
   me.once('inject_allowed', () => { fixTools(me.registry); me.pathfinder.bestHarvestTool = (block) => toolFor(me, block); });
   me.once('spawn', async () => {
@@ -3577,33 +3588,73 @@ async function cleanYard({ look }, me) {
   return { finished: !rest.length && !open, taken_down: down, ...(rest.length ? { left: groups(rest).map(about).slice(0, 8) } : {}), ...(open ? { holes_left: open } : {}), ...(problems.length ? { problems: [...new Set(problems)].slice(0, 5) } : {}) };
 }
 // What was sunk in the ground leaves a hole: earth in it, from the bottom up, and the grass grows over it by itself.
-async function closeGround(me) {
-  const y0 = (h) => h[1];
-  const far = mine.yard.holes.filter(([x, , z]) => Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z) > 40);
-  const cells_ = mine.yard.holes.filter((h) => !far.includes(h)).map((h) => new Vec3(...h)).filter((p) => empty(bot.blockAt(p)));
+async function closeGround(me, v = mine.yard, sure = false) {  // sure: it is known to have been ground
+  const far = v.holes.filter(([x, , z]) => Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z) > 40);
+  const cells_ = v.holes.filter((h) => !far.includes(h)).map(([x, y, z]) => new Vec3(x, y, z)).filter((p) => empty(bot.blockAt(p)));
   const fill = [];
   for (const y of [...new Set(cells_.map((p) => p.y))].sort((a, b) => a - b)) {
     for (const g of groups(cells_.filter((p) => p.y === y).map((p) => ({ p })), 1)) {
       const list = g.map((k) => k.p);
       const earth = (p) => { const b = bot.blockAt(p); return solid(b) && NATURAL.has(b.name) && !owns(b); };
       const ring = list.flatMap((p) => SIDEWAYS.map((d) => p.plus(d))).filter((q) => !list.some((p) => p.equals(q)));
-      if (ring.length && ring.filter(earth).length / ring.length > 0.5) fill.push(...list);
+      if (sure || (ring.length && ring.filter(earth).length / ring.length > 0.5)) fill.push(...list);
     }
   }
-  mine.yard.holes = far;
+  v.holes = far;
   if (!fill.length) { save(); return; }
   me.progress = `fechando o chão, ${fill.length} buracos`;
   if (count('dirt') < fill.length) await bring({ dirt: fill.length }, me).catch(() => check(me));
-  const h = readHouse() || { x1: mine.homes.casa.x - 5, x2: mine.homes.casa.x + 5, z1: mine.homes.casa.z - 5, z2: mine.homes.casa.z + 5 };
+  const c = mine.homes.casa || fill[0];
+  const h = readHouse() || { x1: c.x - 5, x2: c.x + 5, z1: c.z - 5, z2: c.z + 5 };
   if (count('dirt') < fill.length) await dirtFor(Math.min(256, fill.length), h, me, 120).catch(() => check(me));
   if (fill[0].distanceTo(bot.entity.position) > 16) await travel(fill[0].x, null, fill[0].z, me).catch(() => check(me));
   for (const p of fill) {
     check(me);
     let done = !empty(bot.blockAt(p));
     if (!done && count('dirt')) done = await place('dirt', p).then((r) => { if (r !== false) disown(p); return r !== false; }, () => { check(me); return false; });
-    if (!done) mine.yard.holes.push([p.x, p.y, p.z]);
+    if (!done) v.holes.push([p.x, p.y, p.z]);
   }
   save();
+}
+// What a creeper blows out of the ground around where she lives is written down as it goes off, and filled again: a crater round a farm looks dug, and it stays for ever.
+const BLAST_NEAR = 48;
+function watchBlasts(me) {
+  me._client.on('explosion', ({ center: c }) => {  // it comes before the blocks go
+    if (!c || !ready || bot !== me || plain(me.game.dimension) !== 'overworld' || !Object.values(me.entities).some((e) => e.name === 'creeper' && e.position.distanceTo(c) < 4)) return;
+    const homes = [...lived(), ...mine.farms.filter((f) => f.dimension === 'overworld'), mine.pit, ...(mine.mines || []), ...(mine.old_pits || [])].filter(Boolean);
+    if (!homes.some((h) => Math.hypot(h.x - c.x, h.z - c.z) <= BLAST_NEAR)) return;
+    const mid = new Vec3(c.x, c.y, c.z).floored();
+    for (let y = 2; y <= 40; y++) { const b = me.blockAt(mid.offset(0, y, 0)); if (solid(b) && !TREE.test(b.name)) return; }  // down in a cave nobody sees it
+    const was = [];
+    for (let x = -6; x <= 6; x++) for (let y = -6; y <= 6; y++) for (let z = -6; z <= 6; z++) { const b = me.blockAt(mid.offset(x, y, z)); if (solid(b) && NATURAL.has(b.name) && !owns(b)) was.push(b.position); }
+    setTimeout(() => {
+      if (bot !== me) return;
+      const gone = was.filter((p) => me.blockAt(p) && empty(me.blockAt(p)));
+      if (!gone.length) return;
+      mine.blasts = mine.blasts || { holes: [] };
+      mine.blasts.holes = [...mine.blasts.holes, ...gone.map((p) => [p.x, p.y, p.z])].slice(-800);
+      save();
+    }, 1500);
+  });
+}
+async function mendGround(me) {
+  const v = mine.blasts;
+  if (!v?.holes.length || night() || plain(bot.game.dimension) !== 'overworld' || bot.game.gameMode !== 'survival') return 0;
+  const id = (h) => h.slice(0, 3).join();
+  const tries = new Map(v.holes.map((h) => [id(h), h[3] || 0]));
+  for (const g of groups(v.holes.map(([x, y, z]) => ({ p: new Vec3(x, y, z) })))) {
+    check(me);
+    if (night()) break;
+    if (!v.holes.some((h) => g.some(({ p }) => id(h) === `${p.x},${p.y},${p.z}`))) continue;  // closed along with one before
+    if (g[0].p.distanceTo(bot.entity.position) > 30) await travel(g[0].p.x, null, g[0].p.z, me).catch(() => check(me));
+    const roofed = (p) => { for (let y = 1; y <= 40; y++) { const b = bot.blockAt(p.offset(0, y, 0)); if (solid(b) && !TREE.test(b.name)) return true; } return false; };
+    v.holes = v.holes.filter(([x, y, z]) => { const p = new Vec3(x, y, z); return p.distanceTo(bot.entity.position) > 40 || !roofed(p); });  // built over since, or filled above: left as it is
+    await closeGround(me, v, true);
+    for (const h of v.holes) if (g.some(({ p }) => id(h) === `${p.x},${p.y},${p.z}`)) h[3] = tries.get(id(h)) + 1; else h[3] = h[3] ?? tries.get(id(h));
+  }
+  v.holes = v.holes.filter((h) => !(h[3] >= 3));  // out of reach three times over: let it be
+  save();
+  return tries.size - v.holes.length;
 }
 const PASTIMES = { duelo: 'lutar com a outra IA', briga: 'puxar briga com um jogador', explorar: 'procurar estruturas', construir: 'uma obra a seu gosto', pescar: 'pescar', convivio: 'visitar a outra IA ou um jogador e passar um tempo junto', presente: 'levar um presente a alguém', cavalgar: 'domar um cavalo ou passear com o seu', nether: 'abrir o portal e buscar quartzo no Nether', trilho: 'fazer um trilho até a mina, ou andar nele' };
 function pastimeDue() {
@@ -5731,6 +5782,7 @@ const DAILY = {
       const { shell } = drawRoom(r, h);
       if (shell.some((k) => k.want && !fits(k) && openFaces(k.p).length)) { const w = await workRoom(r, h, me).catch((e) => { check(me); return { problem: e.message }; }); did.push(`${r.kind}: ${w.problem || (w.still_need ? `falta ${JSON.stringify(w.still_need)}` : 'fechado')}`); }
     }
+    if (mine.blasts?.holes.length && !mine.move) { const n = await mendGround(me).catch((e) => { check(me); return 0; }); if (n || mine.blasts.holes.length) did.push(`crateras de creeper: ${n} blocos fechados${mine.blasts.holes.length ? `, faltam ${mine.blasts.holes.length}` : ''}`); }
     if (mine.yard && !mine.move) {  // a cleaning begun goes to the end
       const r = await cleanYard({}, me).catch((e) => { check(me); return { problem: e.message }; });
       did.push(`limpeza em volta de casa: ${r.finished ? 'pronta' : r.problem || `faltam ${r.left?.length || 0} obras e ${r.holes_left || 0} buracos`}`);
@@ -7560,6 +7612,7 @@ const ops = {
   },
   async harvest(_, script) {
     return run('colher', async (me) => {
+      if (mine.blasts?.holes.some(([x, , z]) => farmsHere().some((f) => Math.hypot(f.x - x, f.z - z) < 16))) await mendGround(me).catch(() => check(me));  // the ground first, or the farm hangs over a hole
       if (!farmsHere().some((f) => away2(f) <= NEARBY)) return reap(me);
       const all = await eachFarm(me, () => reap(me));
       const sum = (k) => all.reduce((n, r) => n + (r[k] || 0), 0);

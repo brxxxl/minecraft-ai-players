@@ -270,10 +270,10 @@ ACT_TOOLS = [
      {"x": {"type": "integer"}, "y": {"type": "integer"}, "z": {"type": "integer"}, "size": {"type": "integer", "description": "5, 7 ou 9"},
       "seed": {"type": "string", "description": "wheat_seeds, carrot, potato ou beetroot_seeds"}, "new": {"type": "boolean"}}, []),
     ("mine_map", "O caminho de tudo o que você já minerou: entrada, escada, corredores e galerias, com o que saiu de cada uma.", {}, []),
-    ("mine_trip", "Uma ida completa à sua mina: na primeira vez faz a entrada longe da casa e a escada; depois cada ida abre uma galeria nova, tira os minérios, "
+    ("mine_trip", "Só quando falta minério para algo que você vai fazer: diga ore e count (quanto precisa ter ao todo, contando os baús); com isso em mãos ela volta, e se você já tem é recusado. Uma ida completa à sua mina: na primeira vez faz a entrada longe da casa e a escada; depois cada ida abre uma galeria nova, tira os minérios, "
      "volta para casa e guarda tudo no baú. A entrada é sempre a mesma; se algo trava lá embaixo ela desvia por dentro. y é a altura do fundo (padrão: ferro em 16; com picareta de ferro, diamante em -54)."
      " name: qual das suas minas usar (sem name, a última usada). new true com name e asked_by abre outra mina em x,z, só quando um jogador pediu; até 4, cada uma com o seu mapa.",
-     {"y": {"type": "integer"}, "days": {"type": "integer", "description": "0 = uma galeria (padrão); até 3 dias do jogo seguidos lá embaixo"}, "name": STR, "new": {"type": "boolean"}, "asked_by": STR, "x": NUM, "z": NUM}, []),
+     {"ore": {"type": "string", "description": "iron, copper, gold, coal, diamond, redstone, lapis, emerald ou stone"}, "count": {"type": "integer"}, "y": {"type": "integer"}, "days": {"type": "integer", "description": "0 = uma galeria (padrão); até 3 dias do jogo seguidos lá embaixo"}, "name": STR, "new": {"type": "boolean"}, "asked_by": STR, "x": NUM, "z": NUM}, ["ore", "count"]),
     ("dig", "Quebra os blocos das caixas dadas (até 512 posições) e pega o que cair. Precisa enxergar o bloco: até 4,5 blocos, sem nada sólido no meio (você anda até onde dá). "
      "Quebra qualquer bloco, de quem for: confira as coordenadas. A sua casa e a sua horta só com own_place. "
      "Chão não se cava: o que deixaria buraco é recusado, a não ser com fill, que põe outro bloco no lugar, ou com asked_by, quando um jogador online pediu para tirar um morro ou terreno: vai do topo para baixo, em partes de até 512.",
@@ -1573,7 +1573,7 @@ class Player:
 
     def routine(self):
         """The day's checklist (house, farm, food, wood, furnace, mine) runs in her body, without the model. True while it has something to do."""
-        if time.time() - self.last_message < ROUTINE_AFTER_CHAT or "PARADA" in self.memory.plan:
+        if time.time() - self.last_message < ROUTINE_AFTER_CHAT or "PARADA a pedido" in self.memory.plan:
             return False
         r = self.body.call("day", {})
         if not r.get("running"):

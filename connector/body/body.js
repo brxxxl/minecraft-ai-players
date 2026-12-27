@@ -5068,7 +5068,15 @@ async function openMine({ name, x, z, asked_by }, me) {
   mine.pit = pit;
   save();
 }
+// What a trip can be for: she goes down only for an ore she lacks, and comes back when she has it.
+const ORES = { iron: /^(raw_iron|iron_ingot)$/, copper: /^(raw_copper|copper_ingot)$/, gold: /^(raw_gold|gold_ingot)$/, coal: /^(coal|charcoal)$/, diamond: /^diamond$/, redstone: /^redstone$/, lapis: /^lapis_lazuli$/, emerald: /^emerald$/, stone: /^(stone|cobblestone|cobbled_deepslate)$/ };
 async function mineTrip(args, me) {
+  const ore = plain(args.ore).replace(/^(raw|deepslate)_/, '').replace(/_(ore|ingot|lazuli)$/, '').replace(/^cobblestone$/, 'stone');
+  const want = Math.floor(clamp(args.count, 1, 256, 0));
+  if (!ORES[ore] || !want) throw new Error(`só se desce à mina quando falta minério: mande ore (${Object.keys(ORES).join(', ')}) e count, quanto você precisa ter ao todo`);
+  const have = () => inStock(ORES[ore]);
+  if (have() >= want) throw new Error(`não precisa ir à mina: você já tem ${have()} de ${ore}, contando os baús`);
+  const enoughNow = () => enough() || (have() >= want ? `já tenho ${have()} de ${ore}` : null);
   if (args.new) await openMine(args, me);
   else useMine(args.name);
   if (!bestOf('pickaxe') || lasts(bestOf('pickaxe')) < 40) await ops.gear({ tools: ['pickaxe'] }, me);
@@ -5123,7 +5131,7 @@ async function mineTrip(args, me) {
   // A corridor that ends (a cave, water): the next one from the same bottom to another side, and after all of them from where the last one ended.
   const turn = () => { m.turns = (m.turns || 0) + 1; if (m.turns % 4 === 0 && nextBase(m, goal)) return; m.way = LEFT[m.way]; m.n = 0; save(); };
   let turned = 0;
-  while (!enough() && b && b.y <= m.y - 5) {
+  while (!enoughNow() && b && b.y <= m.y - 5) {
     check(me);
     // A corridor onwards, 4 blocks at a time, and from each stop a gallery to either side.
     const step = Math.floor(m.n / 2) + 1;
@@ -5134,13 +5142,13 @@ async function mineTrip(args, me) {
       if (!(await goTo(from))) { stops.push('não voltei ao corredor'); turn(); break; }
       const r = await ops.tunnel({ length: 4, direction: m.way }, me);
       dug(r, from, 'corredor');
-      if (at().distanceTo(hall) > 1.5) { stops.push(`corredor: ${r.stopped || 'não terminou'}`); if (enough()) break; turn(); if (++turned > 4 || m.bottom.x !== b.x || m.bottom.z !== b.z) break; [wx, wz] = LINE[m.way]; continue; }
+      if (at().distanceTo(hall) > 1.5) { stops.push(`corredor: ${r.stopped || 'não terminou'}`); if (enoughNow()) break; turn(); if (++turned > 4 || m.bottom.x !== b.x || m.bottom.z !== b.z) break; [wx, wz] = LINE[m.way]; continue; }
     } else if (!(await goTo(hall))) { stops.push('não voltei ao corredor'); turn(); break; }
     const [sx, sz] = m.n % 2 ? [-wz, -wx] : [wz, wx];
     const r = await ops.tunnel({ length: 24, direction: Object.keys(LINE).find((k) => LINE[k][0] === sx && LINE[k][1] === sz) }, me);
     dug(r, hall, 'galeria');
     if (r.stopped) stops.push(`galeria: ${r.stopped}`);
-    if (enough()) break;
+    if (enoughNow()) break;
     m.n++;
     save();
     if (!days || bot.time.day - m.since >= days || onHer() < 3) break;
@@ -5154,7 +5162,7 @@ async function mineTrip(args, me) {
   if (!h && mine.homes.casa) { await ops.home({ action: 'go', name: 'casa' }, me).catch(() => check(me)); h = readHouse(); }
   if (h && h.door.distanceTo(bot.entity.position) > 8) await travel(h.door.x, h.door.y, h.door.z, me).catch(() => check(me));
   const put = await ops.store({}, me).catch((e) => { check(me); return { error: e.message }; });
-  return { ores, galleries: m.n, bottom: m.bottom, days: spent, ...(stops.length ? { stopped: [...new Set(stops)].slice(-4) } : {}), stored: put.stored || put.error || put.note, gear: gearNow() };
+  return { ores, [`${ore}_now`]: have(), wanted: want, galleries: m.n, bottom: m.bottom, days: spent, ...(stops.length ? { stopped: [...new Set(stops)].slice(-4) } : {}), stored: put.stored || put.error || put.note, gear: gearNow() };
 }
 
 // ---- her day: what has to be done every day of the game, by itself and without the model ----
@@ -5623,13 +5631,6 @@ const DAILY = {
     const r = await decorate(me);
     return `${Object.entries(r.did).map(([k, n]) => `${k} ${n}`).join(', ') || 'nada novo'}${r.problems ? ` (${r.problems[0]})` : ''}`;
   },
-  async mina(me) {
-    if (mine.rest > bot.time.day) return 'folga da mina hoje';
-    if (onHer() < 6) return 'sem comida para descer';
-    const r = await mineTrip({ days: 3 }, me);
-    mine.rest = bot.time.day + 1;
-    return `${r.days} dias, ${JSON.stringify(r.ores)}`;
-  },
 };
 
 function dayLeft() {
@@ -5663,7 +5664,7 @@ async function doDay(me) {
   }
   for (const t of dayLeft()) {
     check(me);
-    if (night() && !/^(forno|mina)$/.test(t)) continue;  // out of doors: in the morning
+    if (night() && t !== 'forno') continue;  // out of doors: in the morning
     me.day = t;
     try { mine.day.done[t] = await DAILY[t](me) || 'feito'; } catch (e) { check(me); mine.day.done[t] = `não deu: ${e.message}`; }
     save();
@@ -6910,7 +6911,7 @@ const ops = {
     if (!mine.home && !mine.homes.casa && !readHouse()) return { nothing_left: true };  // no place of her own yet: choosing it is not for a checklist
     if (mine.wish || (mine.move && Date.now() > (mine.move.next || 0))) return run('rotina', (me) => moveHouse({}, me), null, 90 * 60 * 1000);  // a move under way comes before the checklist
     if (ovenDue()) return run('rotina', emptyOven, null, 5 * 60 * 1000);
-    if (!dayLeft().length || (night() && mine.day.slept === mine.day.n && !dayLeft().some((t) => /^(forno|mina)$/.test(t)))) return { nothing_left: true };
+    if (!dayLeft().length || (night() && mine.day.slept === mine.day.n && !dayLeft().includes('forno'))) return { nothing_left: true };
     return run('rotina', doDay, null, 90 * 60 * 1000);
   },
   async build_plan({ x, y, z, layers, legend, asked_by, what }, script) {

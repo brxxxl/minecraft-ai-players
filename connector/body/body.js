@@ -1078,6 +1078,8 @@ class GoalTouch extends goals.Goal {
 async function near(p) {
   if (touches(p)) return;
   try { await walk(new GoalTouch(p)); } catch (e) { if (!touches(p)) throw /no path|timeout/i.test(e.message) ? new Error(`não chego a um lugar com visão livre de ${key(p)}`) : e; }
+  // It was in reach from halfway down a ladder and she slid on: again from where she stands now, then from right beside it.
+  for (const goal of [new GoalTouch(p), new goals.GoalNear(p.x, p.y, p.z, 1)]) if (!touches(p)) await walk(goal, 8000).catch((e) => { if (!/no path|timeout/i.test(e.message)) throw e; });
   if (!touches(p)) throw new Error('fora de alcance');
 }
 
@@ -1124,7 +1126,9 @@ const SIDES = { down: new Vec3(0, -1, 0), up: new Vec3(0, 1, 0), north: new Vec3
 
 async function place(name, p, against) {
   if (!/torch$|_carpet$|_pressure_plate$|_door$/.test(name) && blocksDoor(p)) throw new Error('isso taparia a porta de casa');
-  const side = (against ? [SIDES[against]] : /ladder$/.test(name) ? SIDEWAYS : FACES).find((f) => { const b = bot.blockAt(p.plus(f)); return b && b.boundingBox === 'block'; });
+  const under = /ladder$/.test(name) && bot.blockAt(p.offset(0, -1, 0));
+  const same = under && under.name === 'ladder' && SIDEWAYS.find((f) => { const k = FACING[under.getProperties().facing]; return f.x === -k[0] && f.z === -k[1]; });  // the rungs of one ladder hang on one wall
+  const side = (against ? [SIDES[against]] : /ladder$/.test(name) ? [...(same ? [same] : []), ...SIDEWAYS] : FACES).find((f) => { const b = bot.blockAt(p.plus(f)); return b && b.boundingBox === 'block'; });
   if (!side) return false;  // nothing to place against yet
   await upkeep();
   await near(p);
@@ -3972,21 +3976,215 @@ async function mendHouse(me) {
   return { fixed: done, ...(cleared.length ? { entrance_cleared: cleared } : {}), ...(windows ? { windows } : {}), ...(Object.keys(short_).length ? { still_need: short_ } : {}), ...(why ? { problem: why } : {}), house: now ? houseReport(now) : null };
 }
 
-// Where a piece of furniture goes: against a wall on the ground floor, off the way in, far from the door.
-function roomFor(h, high) {
-  const ys = h.floor + 1;
+// Where a piece of furniture goes: against a wall of a storey (the ground floor if none is named), off the way in, far from the door.
+function roomFor(h, high, floor = 1) {
+  const ys = baseOf(h, floor);
   const way = [...doorway(h.door, h.out, 2), h.door];
   return h.inner.map(([x, z]) => new Vec3(x, ys, z)).filter((p) => empty(bot.blockAt(p)) && empty(bot.blockAt(p.offset(0, 1, 0))) && solid(bot.blockAt(p.offset(0, -1, 0)))
-    && !way.some((w) => w.x === p.x && w.z === p.z) && !SIDEWAYS.some((f) => bot.blockAt(p.plus(f))?.name === 'ladder' || openings().some((o) => o.equals(p.plus(f)))) && SIDEWAYS.some((f) => { const q = p.plus(f).offset(0, high ? 1 : 0, 0); return solid(bot.blockAt(q)) && !within(h, q); }))
+    && !way.some((w) => w.x === p.x && w.z === p.z) && !SIDEWAYS.some((f) => bot.blockAt(p.plus(f))?.name === 'ladder' || openings().some((o) => o.equals(p.plus(f)))) && SIDEWAYS.some((f) => { const q = p.plus(f).offset(0, high ? 1 : 0, 0); return solid(bot.blockAt(q)) && onEdge(h, q); }))
     .sort((a, b) => b.distanceTo(h.door) - a.distanceTo(h.door));
 }
 
-async function furnishWith(name, me) {
+// ---- chests in the house: rows along the walls, in pairs and two high, facing the room, on any storey ----
+const PLAIN_CHEST = /^(trapped_)?chest$/;
+const nameAt = (p) => bot.blockAt(p)?.name || '';
+const baseOf = (h, s) => (s === 0 ? h.floor - CELLAR : s === 1 ? h.floor : h.slabs[s - 2]) + 1;
+const floorsOf = (h) => [...(roomsOf(h).some((r) => r.floor === 0 && r.done) ? [0] : []), ...Array.from({ length: h.storeys }, (_, i) => i + 1)];
+const floorAt = (h, p) => floorsOf(h).find((s) => p.y >= baseOf(h, s) && p.y < baseOf(h, s) + 3 && p.x > h.x1 && p.x < h.x2 && p.z > h.z1 && p.z < h.z2);
+const pickFloor = (h, floor) => {
+  if (floor === undefined || floor === null) return null;
+  const s = Math.floor(Number(floor));
+  if (!floorsOf(h).includes(s)) throw new Error(`floor: a sua casa tem os andares ${floorsOf(h).join(', ')} (1 é o térreo, 0 o porão)`);
+  return s;
+};
+// The cells people walk through on a storey: at the doors, around the ladder, in front of what opens.
+function keptFree(h, s, fronts = true) {
+  const y = baseOf(h, s);
+  const out = new Set();
+  const add = (x, z) => out.add(`${x},${z}`);
+  for (const [x, z] of h.edge) {
+    const p = new Vec3(x, y, z);
+    if (!isDoor(bot.blockAt(p)) && !openings().some((o) => o.equals(p))) continue;
+    const f = SIDEWAYS.find((k) => x + k.x > h.x1 && x + k.x < h.x2 && z + k.z > h.z1 && z + k.z < h.z2);
+    if (f) for (const k of [1, 2, 3]) add(x + f.x * k, z + f.z * k);
+  }
+  for (const [x, z] of h.inner) {
+    if ([-1, 0, 1].some((k) => nameAt(new Vec3(x, y + k, z)) === 'ladder')) { add(x, z); for (const f of SIDEWAYS) add(x + f.x, z + f.z); }
+    for (const k of [0, 1]) {
+      const b = bot.blockAt(new Vec3(x, y + k, z));
+      const face = b && /chest$|furnace$|^smoker$/.test(b.name) && FACING[b.getProperties().facing];
+      if (face && fronts) add(x + face[0], z + face[1]);
+    }
+  }
+  return out;
+}
+const chestFace = (p) => { const f = FACING[bot.blockAt(p).getProperties().facing]; return new Vec3(f[0], 0, f[1]); };
+const onEdge = (h, q) => q.x === h.x1 || q.x === h.x2 || q.z === h.z1 || q.z === h.z2;
+const wallBehind = (h, q) => { const b = bot.blockAt(q); return onEdge(h, q) && solid(b) && !/_door$|glass/.test(b.name) && !openings().some((o) => o.equals(q)); };
+const inPlan = (h, p) => roomsOf(h).some((r) => (r.cells || []).some(([x, y, z, want]) => x === p.x && y === p.y && z === p.z && want && want !== 'air'));
+const walkable = (p) => !solid(bot.blockAt(p)) && !solid(bot.blockAt(p.offset(0, 1, 0)));
+
+// Is this chest of hers standing where a chest goes? Its back to a wall of the house, the room open in front of it, its lid free, nobody's way through.
+function chestFits(h, p, s = floorAt(h, p), ways = keptFree(h, s, false)) {
+  if (inPlan(h, p)) return true;
+  const f = chestFace(p);
+  const y = baseOf(h, s);
+  if (p.y > y + 1 || (p.y === y + 1 && !PLAIN_CHEST.test(nameAt(p.offset(0, -1, 0))))) return false;
+  return wallBehind(h, p.minus(f)) && walkable(new Vec3(p.x + f.x, y, p.z + f.z)) && (!solid(bot.blockAt(p.offset(0, 1, 0))) || PLAIN_CHEST.test(nameAt(p.offset(0, 1, 0)))) && !ways.has(`${p.x},${p.z}`);
+}
+
+// Where the next chests go, best first: { p, side (of the wall), face, stand, floor }.
+function chestPlaces(h, floor = null, not = new Set()) {
+  const rows = [];
+  const good = {};
+  for (const s of floor === null ? floorsOf(h) : [floor]) {
+    const y = baseOf(h, s);
+    const ways = keptFree(h, s);
+    good[s] = 0;
+    for (const [side, f] of Object.entries(SIDES).filter(([k]) => k !== 'up' && k !== 'down')) {
+      const alongX = f.z !== 0;
+      const line = [];
+      for (let t = (alongX ? h.x1 : h.z1) + 2; t <= (alongX ? h.x2 : h.z2) - 2; t++) line.push(alongX ? new Vec3(t, y, f.z < 0 ? h.z1 + 1 : h.z2 - 1) : new Vec3(f.x < 0 ? h.x1 + 1 : h.x2 - 1, y, t));
+      const here = (p) => PLAIN_CHEST.test(nameAt(p)) && chestFace(p).equals(f.scaled(-1));
+      const half = (p) => here(p) && bot.blockAt(p).getProperties().type !== 'single';
+      const front = (p) => new Vec3(p.x - f.x, y, p.z - f.z);
+      const free = (p) => empty(bot.blockAt(p)) && !wet(p) && empty(bot.blockAt(p.offset(0, 1, 0))) && wallBehind(h, p.plus(f)) && walkable(front(p)) && !ways.has(`${p.x},${p.z}`) && !inPlan(h, p) && !not.has(key(p));
+      const has = line.filter(here).length;
+      good[s] += has;
+      // Pairs, out of the stretches between the double chests already there.
+      const pairs = (cells_, can) => {
+        const out = [];
+        for (let i = 0; i < cells_.length; i++) {
+          const [a, b] = [cells_[i], cells_[i + 1]];
+          const ok = (p) => p && !half(p) && (here(p) || can(p));
+          if (!ok(a)) continue;
+          if (ok(b)) { out.push([a, b]); i++; } else out.push([a]);
+        }
+        return out;
+      };
+      const low = pairs(line, (p) => free(p) && solid(bot.blockAt(p.offset(0, -1, 0))));
+      const high = pairs(line.map((p) => p.offset(0, 1, 0)), (p) => free(p) && here(p.offset(0, -1, 0)));
+      const todo = [...low.map((q) => [q, 0]), ...high.map((q) => [q, 1])].flatMap(([q, up]) => q.filter((p) => !here(p)).map((p) => ({ p, side, face: Object.keys(FACING).find((k) => FACING[k][0] === -f.x && FACING[k][1] === -f.z), stand: front(p), floor: s, up, lone: q.length < 2 })));
+      if (todo.length) rows.push({ s, has, room: todo.filter((k) => !k.lone).length, todo });
+    }
+  }
+  // Two pairs by the door, then the storeys above that have no room of their own, the others, the cellar.
+  const busy = (s) => roomsOf(h).some((r) => r.floor === s);
+  const rank = (s) => (s === 1 ? (good[1] < 4 ? 0 : 4) : s === 0 ? 3 : busy(s) ? 2 : 1);
+  const lists = rows.sort((a, b) => rank(a.s) - rank(b.s) || a.s - b.s || b.has - a.has || b.room - a.room);
+  return [...lists.flatMap((r) => r.todo.filter((k) => !k.lone)), ...lists.flatMap((r) => r.todo.filter((k) => k.lone))];
+}
+
+async function putChest(h, floor, me) {
+  const not = new Set();
+  let why = floor === null ? 'não sobrou parede livre para baú em nenhum andar' : `não sobrou parede livre para baú no andar ${floor}`;
+  for (let k = 0; k < 6; k++) {
+    check(me);
+    const s = chestPlaces(h, floor, not)[0];
+    if (!s) break;
+    try {
+      for (let turn = 0; turn < 2; turn++) {
+        if (s.stand.distanceTo(bot.entity.position) > 20) await travel(s.stand.x, s.stand.y, s.stand.z, me);
+        await walk(new goals.GoalBlock(s.stand.x, s.stand.y, s.stand.z), 30000);
+        if (!(await place('chest', s.p, s.side))) throw new Error('não deu para pôr o baú');
+        await sleep(250);
+        if (bot.blockAt(s.p).getProperties().facing === s.face) return { placed: 'chest', at: short(s.p), floor: s.floor, inside: true };
+        await dig(bot.blockAt(s.p));  // it looks at a wall: once more
+        await pickUp(4, me);
+      }
+      why = 'o baú ficou virado para o lado errado';
+    } catch (e) { check(me); why = e.message; }
+    not.add(key(s.p));
+  }
+  throw new Error(why);
+}
+
+// Her chests in the house that stand anywhere: in the middle of the room, in the way, the wrong way round.
+function strayChests(h) {
+  const out = [];
+  for (const s of floorsOf(h)) {
+    const ways = keptFree(h, s, false);
+    for (const [x, z] of h.inner) for (const k of [0, 1, 2]) {
+      const p = new Vec3(x, baseOf(h, s) + k, z);
+      const b = bot.blockAt(p);
+      if (!b || !PLAIN_CHEST.test(b.name) || !owns(b) || !chestSpot(p).equals(p)) continue;
+      const halves = [p, ...SIDEWAYS.map((f) => p.plus(f)).filter((q) => PLAIN_CHEST.test(nameAt(q)) && chestSpot(q).equals(p))];
+      if (halves.some((q) => !chestFits(h, q, s, ways))) out.push({ p, halves, s });
+    }
+  }
+  return out;
+}
+
+// What she carries beyond `base` goes into the chests that stand well, and into new ones when those are full.
+async function stash(base, h, me) {
+  const over = () => Object.entries(tally()).filter(([n, c]) => n !== 'chest' && c > (base[n] || 0));
+  for (let k = 0; k < 6 && over().length; k++) {
+    const bad = new Set(strayChests(h).map((c) => key(c.p)));
+    for (const c of myChests(64).filter((q) => floorAt(h, q.p) !== undefined && !bad.has(key(q.p)) && (q.known?.free ?? 27) > 0)) {
+      if (!over().length) return;
+      const extra = Object.fromEntries(over().map(([n, c_]) => [n, c_ - (base[n] || 0)]));
+      await openChest(c.p, me, async (box) => {
+        for (const i of slotsOf(box).filter(Boolean)) {
+          if (!(extra[idOf(i)] > 0)) continue;
+          if (!box.slots.slice(0, box.inventoryStart).some((x) => !x)) break;
+          extra[idOf(i)] -= i.count;
+          await click(i.slot, 0, 1);
+        }
+      }).catch((e) => { check(me); if (!AWAY.test(e.message)) throw e; });
+    }
+    if (!over().length) return;
+    if (!count('chest')) await ops.craft({ item: 'chest', count: 1 }, me);
+    await putChest(h, null, me);
+  }
+  if (over().length) throw new Error('não coube tudo nos baús');
+}
+
+// The stray ones, one by one: emptied into those that stand well, and only then taken down and put in the row.
+async function tidyChests(me) {
+  const h = await goHome(me);
+  if (!h) throw new Error('não acho a sua casa');
+  const first = strayChests(h).length;
+  if (!first) return { finished: true, note: 'todos os baús já estão no lugar' };
+  me.limit += 30 * 60000;
+  if (bot.inventory.emptySlotCount() < 12) await ops.store({}, me).catch(() => check(me));
+  let moved = 0;
+  let why = '';
+  const skip = new Set();
+  for (;;) {
+    check(me);
+    const next = strayChests(h).filter((c) => !skip.has(key(c.p))).sort((a, b) => (mine.chests[spot(a.p)]?.free ?? 0) - (mine.chests[spot(b.p)]?.free ?? 0)).reverse()[0];  // the emptiest first: it becomes the next one in the row
+    if (!next) break;
+    me.progress = `arrumando os baús, ${moved}/${first}`;
+    try {
+      for (let more = 1, trip = 0; more && trip < 12; trip++) {
+        if (bot.inventory.emptySlotCount() < 4) throw new Error('sem espaço no inventário: guarde ou jogue fora o que sobra');
+        const base = tally();
+        more = await openChest(next.p, me, async (box) => {
+          for (const i of box.containerItems()) { if (slotsOf(box).filter((q) => !q).length < 3) break; await click(i.slot, 0, 1); }
+          return box.containerItems().length;
+        });
+        await stash(base, h, me);
+        if (more && trip === 11) throw new Error(`o baú em ${key(next.p)} não esvaziou`);
+      }
+      for (const q of next.halves) if (PLAIN_CHEST.test(nameAt(q))) await dig(bot.blockAt(q));
+      delete mine.chests[spot(next.p)];
+      save();
+      await pickUp(5, me);
+      moved++;
+    } catch (e) { check(me); why = e.message; skip.add(key(next.p)); if (/^sem espaço|falta/.test(why)) break; }
+  }
+  const left = strayChests(h).length;
+  return { finished: !left, moved, ...(left ? { still_out_of_place: left, problem: why } : {}), spare_chests: count('chest') };
+}
+
+async function furnishWith(name, me, floor) {
   const h = readHouse();
   if (!h) throw new Error('não acho casa sua com porta por perto: vá até ela, ou faça uma com build_house');
+  const s = pickFloor(h, floor);
+  if (name === 'chest') return putChest(h, s, me);
   const torch = /torch$|lantern$/.test(name);
   if (/_bed$/.test(name)) {
-    const c = new Vec3((h.x1 + h.x2) >> 1, h.floor + 1, (h.z1 + h.z2) >> 1);
+    const c = new Vec3((h.x1 + h.x2) >> 1, baseOf(h, s ?? 1), (h.z1 + h.z2) >> 1);
     await travel(c.x, c.y, c.z, me);
     await walk(new goals.GoalNear(c.x, c.y, c.z, 1), 15000);
     const foot = await layBed();
@@ -3995,12 +4193,12 @@ async function furnishWith(name, me) {
     return { placed: name, at: mine.bed, inside: within(h, foot) };
   }
   const lit = h.inner.flatMap(([x, z]) => h.walls.map((y) => new Vec3(x, y, z))).filter((p) => /torch$|lantern$/.test(bot.blockAt(p)?.name || ''));
-  const spots = roomFor(h, torch);
+  const spots = roomFor(h, torch, s ?? 1);
   if (torch && lit.length) spots.sort((a, b) => Math.min(...lit.map((l) => l.distanceTo(b))) - Math.min(...lit.map((l) => l.distanceTo(a))));
   let why = 'não sobrou lugar encostado na parede';
-  for (const s of spots.slice(0, 5)) {
+  for (const c of spots.slice(0, 5)) {
     check(me);
-    const p = torch ? s.offset(0, 1, 0) : s;
+    const p = torch ? c.offset(0, 1, 0) : c;
     if (p.distanceTo(bot.entity.position) > 20) await travel(p.x, p.y, p.z, me);
     try { if (await place(name, p)) return { placed: name, at: short(p), inside: true }; } catch (e) { check(me); why = e.message; }
   }
@@ -5524,6 +5722,7 @@ const DAILY = {
     if (Object.keys(rep.missing).length || rep.entrance !== 'livre') { const r = await mendHouse(me); did.push(`${r.fixed} blocos consertados${r.still_need ? `, falta ${JSON.stringify(r.still_need)}` : ''}`); }
     const has = (re) => houseReport(readHouse(h.door) || h).things_inside.some((t) => re.test(t));
     for (const [re, item] of [[/_bed /, 'bed'], [/chest |barrel /, 'chest'], [/crafting_table /, 'crafting_table'], [/furnace |smoker /, 'furnace']]) if (!has(re)) { try { await ops.furnish({ item }, me); did.push(`pus ${item}`); } catch (e) { check(me); did.push(`${item}: ${e.message}`); } }
+    if (!mine.move && strayChests(h).length) { const r = await tidyChests(me).catch((e) => { check(me); return { problem: e.message }; }); did.push(`baús: ${r.moved || 0} arrumados${r.finished ? '' : `, ${r.still_out_of_place ?? 'alguns'} ainda fora do lugar${r.problem ? ` (${r.problem})` : ''}`}`); }
     if (rep.todo.some((t) => /escura/.test(t))) await ops.furnish({ item: 'torch' }, me).then(() => did.push('pus tocha'), () => check(me));
     const lit = darkSpots(h).length ? await lightUp(me).catch((e) => { check(me); return { problem: e.message }; }) : {};
     if (lit.torches || lit.still_need) did.push(`luz em volta: ${lit.torches || 0} tochas, ${lit.dark_left} lugares escuros${lit.still_need ? `, falta ${lit.still_need}` : ''}`);
@@ -5909,10 +6108,12 @@ async function bringGear(kinds, me, r = 64) {
   return got;
 }
 
+const floorNote = (p) => { const h = readHouse(); const s = h ? floorAt(h, p) : undefined; return s === undefined ? {} : { floor: s }; };
+
 function chestLines(most = 14) {
   return myChests(400).map((c) => {
     const items = Object.entries(c.known?.items || {}).sort((a, b) => b[1] - a[1]);
-    return `${key(c.p)}${whereIn(c.p) === 'casa' ? ' (em casa)' : ''}: ${c.known ? `${items.slice(0, most).map(([n, k]) => `${k} ${n}`).join(', ') || 'vazio'}${items.length > most ? ` e mais ${items.length - most} tipos (veja com chests)` : ''}; ${c.known.free} livres` : 'nunca aberto'}`;
+    return `${key(c.p)}${whereIn(c.p) === 'casa' ? ` (em casa, andar ${floorNote(c.p).floor ?? 1})` : ''}: ${c.known ? `${items.slice(0, most).map(([n, k]) => `${k} ${n}`).join(', ') || 'vazio'}${items.length > most ? ` e mais ${items.length - most} tipos (veja com chests)` : ''}; ${c.known.free} livres` : 'nunca aberto'}`;
   });
 }
 
@@ -6005,11 +6206,11 @@ function downLadders(me) {
     me.setControlState('jump', false);
     me.setControlState('sprint', false);
     if (Math.hypot(Math.floor(at.x) + 0.5 - at.x, Math.floor(at.z) + 0.5 - at.z) < 0.15) me.setControlState('forward', false);
-    // On top of the last rung she stands on its thin edge and never falls in: a step off it, away from the wall it hangs on.
+    // On top of a rung she stands on its thin edge and never falls in: to the middle, where she clears it, and the one in front if that hangs on the other wall.
     const rung = me.entity.onGround && me.blockAt(at.floored().offset(0, -1, 0));
     const f = rung && rung.name === 'ladder' && Math.abs(at.y - Math.round(at.y)) < 0.01 && FACING[rung.getProperties().facing];
     if (!f) return;
-    const to = [Math.floor(at.x) + 0.5 + f[0] * 0.1, Math.floor(at.z) + 0.5 + f[1] * 0.1];
+    const to = [Math.floor(at.x) + 0.5 + f[0] * 0.005, Math.floor(at.z) + 0.5 + f[1] * 0.005];
     at.x += Math.max(-0.1, Math.min(0.1, to[0] - at.x));
     at.z += Math.max(-0.1, Math.min(0.1, to[1] - at.z));
   });
@@ -6170,7 +6371,7 @@ const whereIn = (p) => { const h = readHouse(p); return h && (p.y < h.floor || p
 // ---- scripts: QuickJS inside WebAssembly, so the code sees no Node, files, network or process ----
 // All it can reach is player.<action>, the same checked actions as the tools, one at a time.
 const SCRIPT_OPS = ['status', 'nearby', 'inventory', 'find_block', 'look_around', 'block_at', 'go_to', 'come_to', 'look_at',
-  'build', 'build_plan', 'clean_yard', 'remodel', 'add_door', 'dig', 'collect', 'pick_up', 'fight', 'craft', 'equip', 'give', 'eat', 'hunt', 'chest', 'smelt', 'plant', 'harvest', 'use_block', 'use_item', 'water', 'kit', 'gear', 'throw_away', 'mini_block', 'bundle', 'build_path', 'trade', 'decorate', 'horse', 'rail_tunnel', 'nether_portal', 'nether_trip', 'rail', 'models', 'water_well', 'view', 'find_flat', 'mark_place', 'stairs_down', 'climb_out', 'home', 'tunnel', 'store', 'house', 'repair_house', 'furnish', 'build_house', 'build_farm', 'mine_trip', 'chests', 'get_food', 'mine_map'];
+  'build', 'build_plan', 'tidy_chests', 'clean_yard', 'remodel', 'add_door', 'dig', 'collect', 'pick_up', 'fight', 'craft', 'equip', 'give', 'eat', 'hunt', 'chest', 'smelt', 'plant', 'harvest', 'use_block', 'use_item', 'water', 'kit', 'gear', 'throw_away', 'mini_block', 'bundle', 'build_path', 'trade', 'decorate', 'horse', 'rail_tunnel', 'nether_portal', 'nether_trip', 'rail', 'models', 'water_well', 'view', 'find_flat', 'mark_place', 'stairs_down', 'climb_out', 'home', 'tunnel', 'store', 'house', 'repair_house', 'furnish', 'build_house', 'build_farm', 'mine_trip', 'chests', 'get_food', 'mine_map'];
 
 async function runScript(src, me) {
   const vm = await newAsyncContext();
@@ -6697,6 +6898,7 @@ const ops = {
     if (UNSAFE.test(block) || UNSAFE.test(name.toLowerCase())) throw new Error(`não posso colocar ${name}`);
     if (!bot.registry.blocksByName[block]) throw new Error(`${name} não é um bloco`);
     const todo = cells(boxes);
+    if (block === 'chest' && !script) { const h = readHouse(); if (h && todo.some((p) => floorAt(h, p) !== undefined)) throw new Error('baú dentro de casa se põe com furnish (item chest, e floor para escolher o andar): ele acha a parede e vira para a sala'); }
     const missing = todo.filter((p) => empty(bot.blockAt(p))).length;
     const creative = bot.game.gameMode === 'creative' && !count(name);
     if (!creative && !count(name) && !inChests(name, 64)) throw new Error(`você não tem ${name}, nem nos seus baús; faltam ${missing}`);
@@ -6815,14 +7017,15 @@ const ops = {
     return houseReport(h);
   },
   async repair_house(_, script) { return run('consertar a casa', mendHouse, script, 10 * 60 * 1000); },
-  async furnish({ item }, script) {
+  async tidy_chests(_, script) { return run('arrumar os baús', tidyChests, script, 20 * 60 * 1000); },
+  async furnish({ item, floor }, script) {
     const name = plain(item) === 'bed' ? bot.inventory.items().find((i) => /_bed$/.test(i.name))?.name || 'white_bed' : plain(item);
     if (!/chest$|barrel$|furnace$|smoker$|crafting_table$|_bed$|torch$|lantern$|bookshelf$/.test(name)) throw new Error('furnish: chest, barrel, furnace, smoker, crafting_table, torch, lantern, bookshelf ou uma cama');
-    return run('mobiliar', async (me) => { if (!count(name)) await ops.craft({ item: name, count: 1 }, me); return furnishWith(name, me); }, script);
+    return run('mobiliar', async (me) => { if (!count(name)) await ops.craft({ item: name, count: 1 }, me); return furnishWith(name, me, floor); }, script);
   },
   chests({ item }) {
     const q = plain(item);
-    const list = myChests(400).map((c) => ({ ...short(c.p), away: Math.round(c.away), inside_house: whereIn(c.p) === 'casa', ...(c.known ? { seen_min_ago: Math.round((Date.now() - c.known.seen) / 60000), free_slots: c.known.free, items: Object.fromEntries(Object.entries(c.known.items).filter(([n]) => !q || n.includes(q))) } : { items: 'nunca aberto: abra com chest' }) }));
+    const list = myChests(400).map((c) => ({ ...short(c.p), away: Math.round(c.away), inside_house: whereIn(c.p) === 'casa', ...floorNote(c.p), ...(c.known ? { seen_min_ago: Math.round((Date.now() - c.known.seen) / 60000), free_slots: c.known.free, items: Object.fromEntries(Object.entries(c.known.items).filter(([n]) => !q || n.includes(q))) } : { items: 'nunca aberto: abra com chest' }) }));
     return { chests: list };
   },
   async throw_away({ items }, script) { return run('jogar o lixo fora', (me) => throwAway((Array.isArray(items) ? items : []).slice(0, 12), me), script, 12 * 60 * 1000); },
@@ -7130,8 +7333,10 @@ const ops = {
           await ops.craft({ item: 'chest', count: 1 }, me);
         }
         const c = bot.entity.position.floored();
-        const p = SIDEWAYS.flatMap((d) => [c.plus(d), c.plus(d.scaled(2))]).find((q) => empty(bot.blockAt(q)) && !wet(q) && !empty(bot.blockAt(q.offset(0, -1, 0))) && empty(bot.blockAt(q.offset(0, 1, 0))));
-        if (!p || !(await place('chest', p))) throw new Error('sem lugar para o baú aqui');
+        const h = readHouse();
+        const row = h && h.door.distanceTo(c) < 40 ? (await putChest(h, null, me)).at : null;  // at home it goes in the row, on whatever storey has room
+        const p = row ? new Vec3(row.x, row.y, row.z) : SIDEWAYS.flatMap((d) => [c.plus(d), c.plus(d.scaled(2))]).find((q) => empty(bot.blockAt(q)) && !wet(q) && !empty(bot.blockAt(q.offset(0, -1, 0))) && empty(bot.blockAt(q.offset(0, 1, 0))));
+        if (!p || (!row && !(await place('chest', p)))) throw new Error('sem lugar para o baú aqui');
         await fill(p);
         await pickUp(8, me);
         where = short(p);

@@ -254,7 +254,8 @@ ACT_TOOLS = [
     ("clean_yard", "Desmonta as suas obras avulsas em volta das casas, guarda o material, fecha o chão com terra e a grama volta. Ficam casa, cômodos, horta, trilho, caminho, mina e baús. Só quando um jogador pedir. look true só mostra o que sairia.", {"look": {"type": "boolean"}}, []),
     ("repair_house", "Conserta a sua casa inteira: libera a entrada e fecha os buracos do piso, das paredes, entre andares e do teto, por dentro, com o mesmo "
      "material; com glass no inventário faz janelas. Pega material nos seus baús. Se faltar, diz quanto.", {}, []),
-    ("furnish", "Põe um móvel dentro da sua casa, encostado na parede e fora do caminho: cama, chest, barrel, furnace, crafting_table, torch, lantern.", {"item": STR}, ["item"]),
+    ("furnish", "Põe um móvel dentro da sua casa, encostado na parede e fora do caminho: cama, chest, barrel, furnace, crafting_table, torch, lantern. floor escolhe o andar (1 é o térreo, 0 o porão); sem ele, baú vai para a fileira que tiver lugar, em qualquer andar, e o resto no térreo.", {"item": STR, "floor": {"type": "integer"}}, ["item"]),
+    ("tidy_chests", "Arruma os baús da sua casa: os que estão no meio da sala, na passagem ou virados errado são esvaziados e vão para fileiras encostadas na parede, em pares e até dois de altura, nos andares que tiverem lugar. A rotina também faz.", {}, []),
     ("light_up", "Ilumina em volta da sua casa: lê a luz de cada bloco e põe tocha onde ela é 0, que é onde nasce monstro. Faz as tochas com o carvão que tiver.", {}, []),
     ("move_house", "Muda para uma casa nova e maior: constrói, leva cama e baús, desmonta a velha e tapa o buraco. Junta a madeira sozinha e continua de onde parou. "
      "Só se {OPERATOR} pedir ou a casa estiver pequena demais.",

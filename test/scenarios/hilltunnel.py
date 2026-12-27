@@ -29,6 +29,7 @@ def is_(x, y, z, *names):
     return any("passed" in rcon(f"execute if block {x} {y} {z} {n}") for n in names)
 
 
+call("neighbors", boxes=[[X - 20, Z, X - 6, Z + 16]])  # the other player's farm is on top of it
 r = call("rail_tunnel", _t=420, x=FAR, z=Z + 8, depth=8)
 check("dug and railed", r.get("finished"), r)
 y, line = -48, []

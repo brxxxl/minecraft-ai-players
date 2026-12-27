@@ -2496,7 +2496,9 @@ async function railTunnel({ direction, length, x, z, depth }, me) {
     if (stop) break;
     if (t.depth) follow(t, t.dug);
     const c = new Vec3(...t.cells[t.dug]);
-    if (whereIn(c) || (nextDoor(c, 1) && c.y > 55)) { stop = 'à frente fica uma casa ou horta: mude a direção'; break; }
+    const under = t.depth && (topAt(c.x, c.z, c.y) ?? c.y) - c.y >= 6;  // the other one's land is on top: down here it is only rock
+    const land = whereIn(c);
+    if (land === 'vizinha' ? !under : land || (!under && nextDoor(c, 1) && c.y > 55)) { stop = 'à frente fica uma casa ou horta: mude a direção'; break; }
     const columns = round3(t, t.dug);  // all around the middle: a bend comes out as wide as the rest
     if (columns.some((p) => [0, 1, 2].some((h) => risky(p.offset(0, h, 0))) || /^(lava|water)$/.test(bot.blockAt(p.offset(0, -1, 0))?.name || ''))) { stop = 'água ou lava logo à frente'; break; }
     try {

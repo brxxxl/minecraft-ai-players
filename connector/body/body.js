@@ -192,13 +192,14 @@ function connect() {
     if (now && !placing) { mine.scaffold.push(spot(now.position)); save(); }  // the pathfinder's own steps and bridges
   });
   me.on('death', () => {
+    lives++;
     const p = short(me.entity.position);
     const hunting = (job && !job.done && job.name === 'lápide') || mine.graves.some((g) => g.dimension === plain(me.game.dimension) && Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z) < 40);
     mine.fell = hunting ? (mine.fell || 0) + 1 : 0;
     if (job && !job.done) job.cancelled = 'você morreu';
     me.pathfinder.setGoal(null);  // or she comes back to life walking on to where she was going
     me.clearControlStates();
-    noteGrave(p, plain(me.game.dimension));
+    if (carrying) afterDeath(me, p, plain(me.game.dimension));
     send({ event: 'died', at: { ...p, dimension: plain(me.game.dimension) } });
   });
   // Getting off comes as a list of riders without her, which the library does not read: she would count as riding until the horse is out of sight.
@@ -427,7 +428,9 @@ function noStep() {
 }
 
 // goto that gives up: the library can wait forever, on a path that never ends or wedged against the side of a hole.
+let lives = 0;  // counts her deaths: a walk belongs to the life it began in
 async function walk(goal, ms = 60000, again = true) {
+  const life = lives;
   const me = bot;
   if (onPost()) await center();
   let wedged = false;
@@ -445,12 +448,13 @@ async function walk(goal, ms = 60000, again = true) {
     for (let i = 0; ; i++) {
       if (dodging) await dodging;
       if (fight) await fight;
-      try { await me.pathfinder.goto(goal); if (!fight) break; } catch (e) { if ((!dodging && !fight) || bot !== me || i > 12) throw e; }  // a creeper broke it off: the same way again after
+      if (life !== lives) throw new Error('você morreu');  // or she would go on from her bed to where she fell, with nothing on
+      try { await me.pathfinder.goto(goal); if (!fight) break; } catch (e) { if ((!dodging && !fight) || bot !== me || life !== lives || i > 12) throw e; }  // a creeper broke it off: the same way again after
     }
   } catch (e) {
     if (wedged && bot === me) { await center(); if (!again) { noStep(); throw new Error('travei no caminho'); } } else throw e;
   } finally { clearTimeout(timer); clearInterval(watch); }
-  if (wedged && again) await walk(goal, ms, false);  // from the middle of the block it mostly goes
+  if (wedged && again && life === lives) await walk(goal, ms, false);  // from the middle of the block it mostly goes
 }
 
 // Pressed into the corner of a fence, the block she counts as being on is the fence itself, and every way out of it leads
@@ -4702,8 +4706,13 @@ const night = () => bot.time.timeOfDay >= 12500 && bot.time.timeOfDay < 23400;
 const fetching = () => !!job && !job.done && (job.name === 'lápide' || job.name === 'ajudar') && job.auto;
 const busyWith = () => (job.name === 'ajudar' ? 'você está indo junto com o outro buscar a lápide, isso vem antes: use wait' : 'você está buscando a sua lápide sozinha, isso vem antes: use wait');
 
+// A grave only when she came back with nothing: some servers let a player keep what it had.
+async function afterDeath(me, p, dimension) {
+  for (let i = 0; i < 40 && bot === me && !(me.health > 0); i++) await sleep(250);
+  await sleep(1500);
+  if (bot === me && !me.inventory.items().length) noteGrave(p, dimension);
+}
 function noteGrave(p, dimension) {
-  if (!carrying) return;  // nothing on her, no grave
   if (!mine.graves.some((g) => g.dimension === dimension && Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z) < 2)) mine.graves.push({ ...p, dimension, tries: 0, next: 0 });
   // Killed on the way to a grave, twice in a row: the next time it is not alone (see withPeer).
   if (mine.fell >= 2) for (const g of mine.graves) { g.tries = Math.min(g.tries, 3); g.next = Date.now() + Math.min(mine.fell - 1, 10) * 60000; }
@@ -4939,6 +4948,7 @@ async function toGraves(me) {
 
 // The nearest one it is time to try. After a failed try in the dark, the rest waits for the day; six failures and it is given up.
 function dueGrave(here = bot.entity.position) {
+  if (homebound()) return undefined;
   const dim = plain(bot.game.dimension);
   return mine.graves.filter((g) => g.dimension === dim && g.tries < 6 && (Math.hypot(g.x - here.x, g.y - here.y, g.z - here.z) < 30 ? Date.now() - (g.last || 0) > 60000  // right there: no waiting, day or night
     : g.next <= Date.now() && !(night() && (g.tries || g.y < here.y - 12 || Math.hypot(g.x - here.x, g.z - here.z) > 60))))
@@ -4953,6 +4963,29 @@ setInterval(() => {
   send({ event: 'auto', name: 'lápide' });
   run('lápide', fetchGraves, null, 12 * 60 * 1000, 'parei para buscar a lápide', true).then((r) => { if (!r.running) send({ event: 'job', name: 'lápide', result: r }); }, (e) => send({ event: 'job', name: 'lápide', result: { ok: false, error: e.message } }));
 }, 2000);
+
+// ---- a night with nothing on her chest is spent at home: most of her deaths began outside, in the dark ----
+const OUTINGS = new Set(['activity', 'mine_trip', 'nether_trip', 'hunt', 'collect', 'harvest', 'build_plan', 'build_path', 'rail', 'rail_tunnel', 'clean_yard', 'water_well', 'stairs_down', 'trade', 'horse', 'mini_block', 'plant', 'build_farm']);
+const homebound = () => night() && !!mine.homes.casa && plain(bot.game.dimension) === 'overworld' && bot.game.gameMode === 'survival' && !bestOf('chestplate')
+  && !Object.values(bot.players).some((p) => p.entity && p.username !== bot.username && p.username !== PEER);  // with a player around she goes where they go
+const fromHome = (x, z) => Math.hypot(x - mine.homes.casa.x, z - mine.homes.casa.z);
+function stayIn(op, args) {
+  if (!homebound() || askedFor(args.asked_by)) return;
+  if (OUTINGS.has(op) || (op === 'go_to' && fromHome(+args.x, +args.z) > 20)) throw new Error('é noite e você está sem peitoral: fique em casa. Durma (sleep), arrume os baús ou faça armadura (gear), e saia de manhã');
+}
+setInterval(() => {
+  if (!ready || !bot.health || bot.isSleeping || caring || dodging || foe() || !homebound() || (fromHome(bot.entity.position.x, bot.entity.position.z) < 24 && !below())) return;
+  if (job && !job.done && /^(ajudar|dormir|lutar|script|home|teleporte|ir à mina|ir para casa)$/.test(job.name)) return;
+  if (Date.now() < homeAt) return;
+  homeAt = Date.now() + 60000;
+  send({ event: 'auto', name: 'ir para casa' });
+  run('ir para casa', async (me) => {
+    await ops.home({ action: 'go', name: 'casa' }, me, true);
+    await ops.sleep({}, me).catch(() => check(me));
+    return { at: short(bot.entity.position), note: 'anoiteceu e você estava sem peitoral: vim para casa' };
+  }, null, 12 * 60 * 1000, 'anoiteceu e você está sem peitoral: fui para casa', true).then((r) => { if (!r.running) send({ event: 'job', name: 'ir para casa', result: r }); }, (e) => send({ event: 'job', name: 'ir para casa', result: { ok: false, error: e.message } }));
+}, 3000);
+let homeAt = 0;
 
 // ---- her farm and her mine: ready-made, like the house; and where each of her places begins and ends ----
 const LINE = { north: [0, -1], south: [0, 1], west: [-1, 0], east: [1, 0] };
@@ -6276,7 +6309,7 @@ async function bakeBread(me) {
 async function getFood(want, me) {
   const did = [];
   const from = onHer();
-  const enough_ = () => onHer() >= want;
+  const enough_ = () => onHer() >= want || (homebound() && bot.food > 6);
   me.progress = 'comida: baú';
   for (const c of myChests(200)) {
     if (enough_()) break;
@@ -6532,7 +6565,7 @@ async function runScript(src, me) {
         check(me);
         if (op === 'sleep') { await sleep(clamp(args.ms, 0, 10000, 0)); out = {}; }
         else if (op === 'log') { logs.push(String(args.text).slice(0, 200)); if (logs.length > 10) logs.shift(); me.progress = logs[logs.length - 1]; out = {}; }
-        else if (SCRIPT_OPS.includes(op)) out = await ops[op](args, me);
+        else if (SCRIPT_OPS.includes(op)) { stayIn(op, args); out = await ops[op](args, me); }
         else throw new Error('não existe');
         out = { ok: true, ...out };
       } catch (e) { out = { ok: false, error: String((e && e.message) || e).slice(0, 300), stop: me.cancelled || !ready || Date.now() - me.started > me.limit }; }
@@ -7454,7 +7487,7 @@ const ops = {
         } finally { noteChest(p, box); box.close(); await sleep(200); }
       };
       let where = null;
-      for (const p of chests) { if (!put.length) break; if (!/^chest$|^barrel$/.test(bot.blockAt(p)?.name || '')) continue; await fill(p); where = short(p); }
+      for (const p of chests) { if (!put.length) break; if (!/^chest$|^barrel$/.test(bot.blockAt(p)?.name || '')) continue; try { await fill(p); where = short(p); } catch (e) { check(me); if (!AWAY.test(e.message)) throw e; } }  // one out of reach: the next
       if (put.length) {
         if (!count('chest')) {
           const bed = mine.bed && new Vec3(mine.bed.x, mine.bed.y, mine.bed.z);
@@ -7856,6 +7889,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     if (!Object.hasOwn(ops, m.op)) throw new Error('não existe');
     if (!ready) throw new Error('você não está no jogo agora');
     if (fetching() && !PASSIVE.has(m.op)) throw new Error(busyWith());
+    stayIn(m.op, m.args || {});
     const call = `${m.op} ${JSON.stringify(m.args || {})}`;
     if (doing && doing.job === job && !job.done && !job.cancelled && doing.call === call) out = { ok: true, running: true, progress: job.progress, note: 'já está fazendo exatamente isso, e continua de onde está: use wait, ou termine a resposta' };
     else {

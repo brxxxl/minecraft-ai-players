@@ -85,6 +85,8 @@ SOLO_PER_HOUR = 200   # turns of her own; a stop for a loop gone wrong, not the 
 SOLO_PAUSE = 3        # seconds before her next own turn, after one that did something
 IDLE_PAUSES = (10, 20, 40)  # and after one, two, three or more in a row that did not
 ROUTINE_AFTER_CHAT = 45  # seconds without chat before her daily routine starts or goes on
+EMPTY_PAUSE = 900      # seconds between her own turns while no player is on: nobody sees them, and they cost the same
+EMPTY_AFTER = 1800     # but not before this long without a line from a player: what was asked goes on after they leave
 SOLO_AFTER_CHAT = 10  # and after someone talked to her
 SOLO_TALK = 600       # she speaks unasked at most once in this many seconds
 PEER_TALK = (4, 600)  # at most 4 lines from the other one in 10 min: enough to answer, not to chat all day
@@ -930,7 +932,7 @@ class Tools:
                     self.inject(req["name"], req["msg"])
                     result = {"ok": True}
                 elif req.get("op") == "nudge":
-                    self.on_nudge(req["msg"])
+                    self.on_nudge(req["msg"], bool(req.get("now")))
                     result = {"ok": True}
                 else:
                     return
@@ -1312,6 +1314,7 @@ class Player:
         self.window_until = 0
         self.capped_notice = 0
         self.next_solo = 0      # when she may start a turn of her own
+        self.next_alone = 0     # and with no player on the server
         self.solo_turns = deque()
         self.idle = 0           # turns of her own in a row that did nothing of use
         self.solo_talk = 0
@@ -1427,10 +1430,12 @@ class Player:
             self.pending.append((time.time(), None, json.dumps({"corpo": f"{name} morreu 2 vezes buscando a lápide e pediu ajuda: o seu corpo já está indo junto, lutando do lado. Não precisa agir; use wait ou termine a resposta"}, ensure_ascii=False)))
             self.cond.notify()
 
-    def on_nudge(self, msg):
+    def on_nudge(self, msg, now=False):
         """An idea, not an order: it goes into a turn of her own, where server commands do not exist."""
         with self.cond:
             self.nudge = clean(msg, 600)
+            if now:
+                self.next_alone = 0
         log("nudge:", self.nudge)
 
     def back_at(self):
@@ -1483,12 +1488,17 @@ class Player:
         busy = self.body.busy and now - self.body.busy < 95 * 60
         return self.body.ready and not busy and now >= self.next_solo and len(self.solo_turns) < SOLO_PER_HOUR
 
+    def quiet(self):
+        """No player on, and her last own turn was not long ago: only the body's daily routine runs, without the model."""
+        now = time.time()
+        return not self.body.humans and now < self.next_alone and now - self.last_message > EMPTY_AFTER and not any(n and n not in PEERS for _, n, _ in self.pending)
+
     def worker(self):
         while True:
             with self.cond:
-                while (time.time() - self.last_message < DEBOUNCE if self.pending else not self.solo_due()):
+                while (time.time() - self.last_message < DEBOUNCE if self.pending and not self.quiet() else not self.solo_due()):
                     self.cond.wait(timeout=DEBOUNCE)
-                batch, self.pending = self.pending, []
+                batch, self.pending = ([], self.pending) if self.quiet() else (self.pending, [])
                 self.next_solo = time.time() + 60  # if this turn fails, not again at once
             try:
                 self.turn(batch)
@@ -1498,7 +1508,8 @@ class Player:
     def turn(self, batch):
         if time.time() < self.body.off_until:
             return
-        if not batch and not self.nudge and self.routine():
+        quiet = not batch and self.quiet()
+        if not batch and (quiet or not self.nudge) and self.routine() or quiet:
             return
         until = self.budget.blocked_until()  # no reading, no turn
         if until:
@@ -1534,6 +1545,7 @@ class Player:
         self.tools.acted = False
         if not people:
             self.solo_turns.append(time.time())
+            self.next_alone = time.time() + EMPTY_PAUSE
         had = self.memory.session
         with self.cond:  # a line that came while this was being prepared goes in the next turn, at once
             self.cut, self.preparing = any(n and n not in PEERS for _, n, _ in self.pending), True
